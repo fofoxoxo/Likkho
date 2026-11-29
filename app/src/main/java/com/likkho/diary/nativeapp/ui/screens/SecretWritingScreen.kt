@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.EditNote
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
@@ -59,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +73,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +90,8 @@ import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.export.NativeExportFormat
 import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.DiaryLog
+import com.likkho.diary.nativeapp.model.SecretMediaType
+import com.likkho.diary.nativeapp.model.SecretVaultMediaItem
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
@@ -99,6 +105,19 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class SecondSpaceSection(
+    val label: String,
+    val icon: ImageVector
+) {
+    WRITING_TEXT("Writing & Text", Icons.Outlined.MenuBook),
+    MEDIA_VAULT("Media Vault", Icons.Outlined.PhotoLibrary)
+}
+
+private enum class SecondSpaceWritingSubTab(val label: String) {
+    REFLECTIONS("Reflections"),
+    TEXT_FILES("Encrypted Text")
+}
 
 private enum class SecretEntryUnlockAction {
     OPEN,
@@ -131,18 +150,17 @@ private val SECRET_EXPORT_FORMATS = listOf(
 )
 
 /**
- * Pure Native Compose Secret Writing Journal Screen (`VaultMode.DECOY`).
+ * Pure Native Compose Second Space Screen (`VaultMode.DECOY`).
  *
- * Distraction-free Wikipedia editorial journal list:
- * - Searchable, pinned + chronological entries
- * - Clean readable previews & attachment counters (legacy Decoy entries fully preserved)
- * - Individual entry PIN unlock dialog with progressive brute-force cooldown
- * - Multi-format Export & `.likkho` share archive
+ * Clean segmented Second Space architecture:
+ * - **Writing & Text**: Distraction-free encrypted Secret Reflections (`DiaryLog`) + Encrypted Long Notes/Text Files (`AES-256-GCM`)
+ * - **Media Vault**: Hidden `.nomedia` Photos, Videos & Audio sandbox (`SecretMediaVaultScreen`)
  * - Optional safe migration banner if legacy diaries exist in `real_vault`
  */
 @Composable
 fun SecretWritingScreen(
     logs: List<DiaryLog>,
+    secretMediaItems: List<SecretVaultMediaItem> = emptyList(),
     legacyPrimaryLogsCount: Int = 0,
     repository: NativeVaultRepository,
     mediaEngine: NativeMediaEngine,
@@ -151,6 +169,8 @@ fun SecretWritingScreen(
     processingBanner: String? = null,
     onDismissStatusBanner: () -> Unit = {},
     onMigrateLegacyPrimaryLogs: () -> Unit = {},
+    onSecretMediaItemsUpdated: (List<SecretVaultMediaItem>) -> Unit = {},
+    onSystemPickerStateChanged: (Boolean) -> Unit = {},
     onLockApp: () -> Unit,
     onOpenSettings: () -> Unit,
     onCreateEntry: () -> Unit,
@@ -164,6 +184,9 @@ fun SecretWritingScreen(
     val colors = LikkhoTheme.colors
     val isBusy = !processingBanner.isNullOrBlank()
 
+    var activeSection by rememberSaveable { mutableStateOf(SecondSpaceSection.WRITING_TEXT) }
+    var activeWritingSubTab by rememberSaveable { mutableStateOf(SecondSpaceWritingSubTab.REFLECTIONS) }
+
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var openMenuLogId by remember { mutableStateOf<String?>(null) }
@@ -173,13 +196,22 @@ fun SecretWritingScreen(
     var exportingLog by remember { mutableStateOf<DiaryLog?>(null) }
     var showMigrateLegacyDialog by remember { mutableStateOf(false) }
 
+    val encryptedTextItems = remember(secretMediaItems) {
+        secretMediaItems.filter { it.mediaType == SecretMediaType.TEXT }
+    }
+    val multimediaItemsCount = remember(secretMediaItems) {
+        secretMediaItems.count { it.mediaType != SecretMediaType.TEXT }
+    }
+
     BackHandler(
         enabled = openMenuLogId != null ||
             pendingUnlockRequest != null ||
             pendingDeleteLog != null ||
             exportingLog != null ||
             showMigrateLegacyDialog ||
-            isSearchOpen
+            isSearchOpen ||
+            activeSection != SecondSpaceSection.WRITING_TEXT ||
+            activeWritingSubTab != SecondSpaceWritingSubTab.REFLECTIONS
     ) {
         when {
             openMenuLogId != null -> openMenuLogId = null
@@ -190,6 +222,12 @@ fun SecretWritingScreen(
             isSearchOpen -> {
                 isSearchOpen = false
                 searchQuery = ""
+            }
+            activeSection == SecondSpaceSection.MEDIA_VAULT -> {
+                activeSection = SecondSpaceSection.WRITING_TEXT
+            }
+            activeWritingSubTab != SecondSpaceWritingSubTab.REFLECTIONS -> {
+                activeWritingSubTab = SecondSpaceWritingSubTab.REFLECTIONS
             }
         }
     }
@@ -233,6 +271,68 @@ fun SecretWritingScreen(
                 onLockApp = onLockApp,
                 onOpenSettings = onOpenSettings
             )
+
+            // Top Segmented Switcher: Writing & Text | Media Vault
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SecondSpaceSection.entries.forEach { section ->
+                    val selected = activeSection == section
+                    val sectionCount = when (section) {
+                        SecondSpaceSection.WRITING_TEXT -> logs.size + encryptedTextItems.size
+                        SecondSpaceSection.MEDIA_VAULT -> multimediaItemsCount
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .background(
+                                if (selected) colors.accent.copy(alpha = 0.12f)
+                                else colors.bg
+                            )
+                            .border(
+                                LikkhoHairlineBorder,
+                                if (selected) colors.accent else colors.border,
+                                RectangleShape
+                            )
+                            .clickable { activeSection = section }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = section.icon,
+                            contentDescription = null,
+                            tint = if (selected) colors.accent else colors.muted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = section.label,
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp,
+                            color = if (selected) colors.accent else colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = sectionCount.toString(),
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 10.sp,
+                            color = if (selected) colors.accent else colors.muted,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
 
             // Processing / Status Banners
             if (!processingBanner.isNullOrBlank()) {
@@ -289,146 +389,241 @@ fun SecretWritingScreen(
                 }
             }
 
-            if (sortedAndFilteredLogs.isEmpty()) {
-                if (isLoadingLogs) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.accent,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                        if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
-                            LegacyDiariesMoveBanner(
-                                count = legacyPrimaryLogsCount,
-                                onMoveClick = { showMigrateLegacyDialog = true }
-                            )
-                        }
-                        SecretWritingEmptyState(
-                            hasSearchQuery = searchQuery.trim().isNotEmpty(),
-                            searchQuery = searchQuery
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
+            if (activeSection == SecondSpaceSection.MEDIA_VAULT) {
+                SecretMediaVaultScreen(
+                    items = secretMediaItems,
+                    searchQuery = searchQuery,
+                    repository = repository,
+                    onItemsUpdated = onSecretMediaItemsUpdated,
+                    onSystemPickerStateChanged = onSystemPickerStateChanged,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(bottom = 96.dp)
+                        .weight(1f)
+                )
+            } else {
+                // Sub-tabs within Writing & Text: Reflections | Encrypted Text
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.bg)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
-                        item(key = "legacy_migration_banner") {
-                            LegacyDiariesMoveBanner(
-                                count = legacyPrimaryLogsCount,
-                                onMoveClick = { showMigrateLegacyDialog = true }
+                    SecondSpaceWritingSubTab.entries.forEach { subTab ->
+                        val selected = activeWritingSubTab == subTab
+                        val subCount = when (subTab) {
+                            SecondSpaceWritingSubTab.REFLECTIONS -> logs.size
+                            SecondSpaceWritingSubTab.TEXT_FILES -> encryptedTextItems.size
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .background(if (selected) colors.accent else colors.surface)
+                                .border(
+                                    LikkhoHairlineBorder,
+                                    if (selected) colors.accentHover else colors.border,
+                                    RectangleShape
+                                )
+                                .clickable { activeWritingSubTab = subTab }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (subTab == SecondSpaceWritingSubTab.TEXT_FILES) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = if (selected) Color.White else colors.muted,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.MenuBook,
+                                    contentDescription = null,
+                                    tint = if (selected) Color.White else colors.muted,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Text(
+                                text = subTab.label,
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 11.sp,
+                                color = if (selected) Color.White else colors.text
+                            )
+                            Text(
+                                text = "$subCount",
+                                style = TextStyle(
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 10.sp,
+                                    color = if (selected) Color.White.copy(alpha = 0.9f) else colors.muted,
+                                    fontFeatureSettings = "tnum"
+                                )
                             )
                         }
                     }
+                }
+                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
 
-                    items(
-                        items = sortedAndFilteredLogs,
-                        key = { it.id }
-                    ) { log ->
-                        SecretEntryRow(
-                            log = log,
-                            mediaEngine = mediaEngine,
-                            isMenuOpen = openMenuLogId == log.id,
-                            isBusy = isBusy,
-                            onRowClick = {
-                                if (!log.diaryLockPin.isNullOrEmpty()) {
-                                    pendingUnlockRequest = SecretEntryUnlockRequest(
-                                        log = log,
-                                        action = SecretEntryUnlockAction.OPEN
+                if (activeWritingSubTab == SecondSpaceWritingSubTab.TEXT_FILES) {
+                    SecretEncryptedTextFilesSection(
+                        textItems = encryptedTextItems,
+                        searchQuery = searchQuery,
+                        repository = repository,
+                        onItemsUpdated = onSecretMediaItemsUpdated,
+                        onSystemPickerStateChanged = onSystemPickerStateChanged,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                } else {
+                    if (sortedAndFilteredLogs.isEmpty()) {
+                        if (isLoadingLogs) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
+                                    LegacyDiariesMoveBanner(
+                                        count = legacyPrimaryLogsCount,
+                                        onMoveClick = { showMigrateLegacyDialog = true }
                                     )
-                                } else {
-                                    onOpenEntry(log)
                                 }
-                            },
-                            onToggleMenu = {
-                                openMenuLogId = if (openMenuLogId == log.id) null else log.id
-                            },
-                            onDismissMenu = {
-                                if (openMenuLogId == log.id) openMenuLogId = null
-                            },
-                            onTogglePin = {
-                                openMenuLogId = null
-                                onTogglePin(log)
-                            },
-                            onShare = {
-                                openMenuLogId = null
-                                if (!log.diaryLockPin.isNullOrEmpty()) {
-                                    pendingUnlockRequest = SecretEntryUnlockRequest(
-                                        log = log,
-                                        action = SecretEntryUnlockAction.SHARE
+                                SecretWritingEmptyState(
+                                    hasSearchQuery = searchQuery.trim().isNotEmpty(),
+                                    searchQuery = searchQuery
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentPadding = PaddingValues(bottom = 96.dp)
+                        ) {
+                            if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
+                                item(key = "legacy_migration_banner") {
+                                    LegacyDiariesMoveBanner(
+                                        count = legacyPrimaryLogsCount,
+                                        onMoveClick = { showMigrateLegacyDialog = true }
                                     )
-                                } else {
-                                    onShareLikkho(log)
-                                }
-                            },
-                            onExport = {
-                                openMenuLogId = null
-                                if (!log.diaryLockPin.isNullOrEmpty()) {
-                                    pendingUnlockRequest = SecretEntryUnlockRequest(
-                                        log = log,
-                                        action = SecretEntryUnlockAction.EXPORT
-                                    )
-                                } else {
-                                    exportingLog = log
-                                }
-                            },
-                            onDelete = {
-                                openMenuLogId = null
-                                if (!log.diaryLockPin.isNullOrEmpty()) {
-                                    pendingUnlockRequest = SecretEntryUnlockRequest(
-                                        log = log,
-                                        action = SecretEntryUnlockAction.DELETE
-                                    )
-                                } else {
-                                    pendingDeleteLog = log
                                 }
                             }
-                        )
-                        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+
+                            items(
+                                items = sortedAndFilteredLogs,
+                                key = { it.id }
+                            ) { log ->
+                                SecretEntryRow(
+                                    log = log,
+                                    mediaEngine = mediaEngine,
+                                    isMenuOpen = openMenuLogId == log.id,
+                                    isBusy = isBusy,
+                                    onRowClick = {
+                                        if (!log.diaryLockPin.isNullOrEmpty()) {
+                                            pendingUnlockRequest = SecretEntryUnlockRequest(
+                                                log = log,
+                                                action = SecretEntryUnlockAction.OPEN
+                                            )
+                                        } else {
+                                            onOpenEntry(log)
+                                        }
+                                    },
+                                    onToggleMenu = {
+                                        openMenuLogId = if (openMenuLogId == log.id) null else log.id
+                                    },
+                                    onDismissMenu = {
+                                        if (openMenuLogId == log.id) openMenuLogId = null
+                                    },
+                                    onTogglePin = {
+                                        openMenuLogId = null
+                                        onTogglePin(log)
+                                    },
+                                    onShare = {
+                                        openMenuLogId = null
+                                        if (!log.diaryLockPin.isNullOrEmpty()) {
+                                            pendingUnlockRequest = SecretEntryUnlockRequest(
+                                                log = log,
+                                                action = SecretEntryUnlockAction.SHARE
+                                            )
+                                        } else {
+                                            onShareLikkho(log)
+                                        }
+                                    },
+                                    onExport = {
+                                        openMenuLogId = null
+                                        if (!log.diaryLockPin.isNullOrEmpty()) {
+                                            pendingUnlockRequest = SecretEntryUnlockRequest(
+                                                log = log,
+                                                action = SecretEntryUnlockAction.EXPORT
+                                            )
+                                        } else {
+                                            exportingLog = log
+                                        }
+                                    },
+                                    onDelete = {
+                                        openMenuLogId = null
+                                        if (!log.diaryLockPin.isNullOrEmpty()) {
+                                            pendingUnlockRequest = SecretEntryUnlockRequest(
+                                                log = log,
+                                                action = SecretEntryUnlockAction.DELETE
+                                            )
+                                        } else {
+                                            pendingDeleteLog = log
+                                        }
+                                    }
+                                )
+                                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Floating Rectangular "+ Write" Button
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 24.dp)
-                .height(50.dp)
-                .shadow(6.dp, RectangleShape)
-                .background(colors.accent)
-                .border(LikkhoHairlineBorder, colors.accentHover, RectangleShape)
-                .clickable { onCreateEntry() }
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Floating Rectangular "+ Write" Button (shown only on Reflections tab)
+        if (activeSection == SecondSpaceSection.WRITING_TEXT &&
+            activeWritingSubTab == SecondSpaceWritingSubTab.REFLECTIONS
         ) {
-            Icon(
-                imageVector = Icons.Outlined.EditNote,
-                contentDescription = "Write new thought",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = "Write",
-                fontFamily = LikkhoFontFamilies.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = Color.White
-            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 24.dp)
+                    .height(50.dp)
+                    .shadow(6.dp, RectangleShape)
+                    .background(colors.accent)
+                    .border(LikkhoHairlineBorder, colors.accentHover, RectangleShape)
+                    .clickable { onCreateEntry() }
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.EditNote,
+                    contentDescription = "Write new thought",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Write",
+                    fontFamily = LikkhoFontFamilies.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = Color.White
+                )
+            }
         }
     }
 

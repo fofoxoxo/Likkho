@@ -55,6 +55,7 @@ import com.likkho.diary.nativeapp.model.PersonalDocument
 import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.RecurringTracker
 import com.likkho.diary.nativeapp.model.SavedPasswordItem
+import com.likkho.diary.nativeapp.model.SecretVaultMediaItem
 import com.likkho.diary.nativeapp.model.StandaloneReminder
 import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
@@ -94,11 +95,11 @@ private data class PendingSharedContent(
 )
 
 /**
- * 100% Pure Native Kotlin + Jetpack Compose Entry Activity for Likkho v3.0.
+ * 100% Pure Native Kotlin + Jetpack Compose Entry Activity for Likkho v4.0.
  *
  * - Owns App Shell, Theme / Dark Mode, Edge-to-Edge System Bars, Biometric / Dual-Vault Lockscreen,
  *   EverydayShellScreen (VaultMode.PRIMARY), SecretWritingScreen & SecretWritingEditorScreen (VaultMode.DECOY),
- *   SettingsScreen, QuickNoteModal, AlarmManager Reminders, and Intent Dispatch.
+ *   SettingsScreen, QuickNoteModal, TodoModal, AlarmManager Reminders, and Intent Dispatch.
  */
 class NativeMainActivity : FragmentActivity() {
 
@@ -127,6 +128,7 @@ class NativeMainActivity : FragmentActivity() {
     private var reminders by mutableStateOf<List<StandaloneReminder>>(emptyList())
     private var documents by mutableStateOf<List<PersonalDocument>>(emptyList())
     private var savedPasswords by mutableStateOf<List<SavedPasswordItem>>(emptyList())
+    private var secretMediaItems by mutableStateOf<List<SecretVaultMediaItem>>(emptyList())
 
     // Secret Writing Reader / Editor State (VaultMode.DECOY)
     private var editingLog by mutableStateOf<DiaryLog?>(null)
@@ -270,6 +272,7 @@ class NativeMainActivity : FragmentActivity() {
                                     } else {
                                         SecretWritingScreen(
                                             logs = logs,
+                                            secretMediaItems = secretMediaItems,
                                             legacyPrimaryLogsCount = legacyPrimaryLogsCount,
                                             repository = repository,
                                             mediaEngine = mediaEngine,
@@ -279,6 +282,12 @@ class NativeMainActivity : FragmentActivity() {
                                             onDismissStatusBanner = { statusBanner = null },
                                             onMigrateLegacyPrimaryLogs = {
                                                 migrateLegacyPrimaryLogsIntoSecretVault()
+                                            },
+                                            onSecretMediaItemsUpdated = { updatedMedia ->
+                                                secretMediaItems = updatedMedia
+                                            },
+                                            onSystemPickerStateChanged = { isOpen ->
+                                                isSystemPickerActive = isOpen
                                             },
                                             onLockApp = { lockVault() },
                                             onOpenSettings = {
@@ -554,6 +563,7 @@ class NativeMainActivity : FragmentActivity() {
                 reminders = hydrated.reminders
                 documents = hydrated.documents
                 savedPasswords = hydrated.savedPasswords
+                secretMediaItems = hydrated.secretMediaItems
                 isLocked = false
             } finally {
                 isHydratingVault = false
@@ -596,6 +606,9 @@ class NativeMainActivity : FragmentActivity() {
         val remindersDeferred = async(Dispatchers.IO) { repository.loadReminders(mode) }
         val docsDeferred = async(Dispatchers.IO) { repository.loadDocuments(mode) }
         val passwordsDeferred = async(Dispatchers.IO) { repository.loadSavedPasswords(mode) }
+        val secretMediaDeferred = async(Dispatchers.IO) {
+            if (mode == VaultMode.DECOY) repository.loadSecretMediaItems(VaultMode.DECOY) else emptyList()
+        }
         HydratedVaultData(
             logs = logsDeferred.await(),
             legacyPrimaryLogsCount = legacyCountDeferred.await(),
@@ -604,7 +617,8 @@ class NativeMainActivity : FragmentActivity() {
             trackers = trackersDeferred.await(),
             reminders = remindersDeferred.await(),
             documents = docsDeferred.await(),
-            savedPasswords = passwordsDeferred.await()
+            savedPasswords = passwordsDeferred.await(),
+            secretMediaItems = secretMediaDeferred.await()
         )
     }
 
@@ -626,6 +640,7 @@ class NativeMainActivity : FragmentActivity() {
                 reminders = hydrated.reminders
                 documents = hydrated.documents
                 savedPasswords = hydrated.savedPasswords
+                secretMediaItems = hydrated.secretMediaItems
                 editingLog = null
                 statusBanner = null
                 currentRoute = NativeScreenRoute.HOME
@@ -668,6 +683,7 @@ class NativeMainActivity : FragmentActivity() {
         reminders = emptyList()
         documents = emptyList()
         savedPasswords = emptyList()
+        secretMediaItems = emptyList()
         statusBanner = null
         currentRoute = NativeScreenRoute.HOME
         isLocked = true
@@ -688,6 +704,7 @@ class NativeMainActivity : FragmentActivity() {
         reminders = emptyList()
         documents = emptyList()
         savedPasswords = emptyList()
+        secretMediaItems = emptyList()
         editingLog = null
         currentVaultMode = VaultMode.PRIMARY
         currentRoute = NativeScreenRoute.HOME
@@ -737,12 +754,18 @@ class NativeMainActivity : FragmentActivity() {
             reminders = restoredReminders
             documents = bundle.documents
             savedPasswords = bundle.savedPasswords
+            secretMediaItems = if (currentVaultMode == VaultMode.DECOY) bundle.secretMediaItems else emptyList()
             currentRoute = NativeScreenRoute.HOME
             statusBanner = if (currentVaultMode == VaultMode.DECOY) {
-                if (bundle.skippedMediaCount > 0) {
-                    "Restored ${bundle.logs.size} entries (${bundle.skippedMediaCount} files skipped)."
+                val mediaPart = if (bundle.secretMediaItems.isNotEmpty()) {
+                    " & ${bundle.secretMediaItems.size} vault files"
                 } else {
-                    "Restored ${bundle.logs.size} encrypted entries."
+                    ""
+                }
+                if (bundle.skippedMediaCount > 0) {
+                    "Restored ${bundle.logs.size} entries$mediaPart (${bundle.skippedMediaCount} files skipped)."
+                } else {
+                    "Restored ${bundle.logs.size} encrypted entries$mediaPart."
                 }
             } else {
                 val restoredItems = bundle.quickNotes.size +
@@ -1397,7 +1420,8 @@ class NativeMainActivity : FragmentActivity() {
         val trackers: List<RecurringTracker>,
         val reminders: List<StandaloneReminder>,
         val documents: List<PersonalDocument>,
-        val savedPasswords: List<SavedPasswordItem>
+        val savedPasswords: List<SavedPasswordItem>,
+        val secretMediaItems: List<SecretVaultMediaItem> = emptyList()
     )
 
     companion object {

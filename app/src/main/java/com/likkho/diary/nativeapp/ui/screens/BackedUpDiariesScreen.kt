@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.text.HtmlCompat
 import com.likkho.diary.nativeapp.crypto.InvalidEncryptionKeyException
+import com.likkho.diary.nativeapp.crypto.SafBackupInspectResult
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.media.NativeMediaEngine
@@ -114,8 +115,8 @@ import java.util.Locale
 /**
  * Native Compose Backed-up Diaries Viewer & Single-Entry Manager.
  *
- * Parity with `src/components/BackedUpDiariesModal.tsx`:
- * - Links SAF backup folder if needed and unlocks `real_vault.db` / `decoy_vault.db` via [StreamCryptoEngine]
+ * - Links SAF backup folder if needed and inspects `.lk_store/store_01.lkdb` or `store_02.lkdb` (with legacy fallback) via [StreamCryptoEngine]
+ * - Supports 1-tap App-Managed `LKSTRM03` unlock as well as Personal Key & legacy `LKSTRM02`/`LKSTRM01`/`WIKILOG_VAULT_V1`
  * - Shared progressive brute-force cooldown timer
  * - Live search across unlocked backup entries
  * - Individual diary PIN gate for locked diaries
@@ -139,6 +140,7 @@ fun BackedUpDiariesScreen(
 
     var safTreeUri by remember(vaultMode) { mutableStateOf(repository.getSafTreeUri(vaultMode)) }
     var safFolderLabel by remember(vaultMode) { mutableStateOf(repository.getSafFolderDisplayName(vaultMode)) }
+    var safInspect by remember(vaultMode) { mutableStateOf<SafBackupInspectResult?>(null) }
 
     var unlockedBundle by remember(vaultMode) { mutableStateOf<VaultBackupBundle?>(null) }
     var unlockedPassphrase by remember(vaultMode) { mutableStateOf("") }
@@ -164,6 +166,17 @@ fun BackedUpDiariesScreen(
         mutableIntStateOf(repository.getRemainingPasscodeCooldownSeconds())
     }
     val isCoolingDown = cooldownSec > 0
+
+    suspend fun refreshInspect() {
+        val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
+        safInspect = withContext(Dispatchers.IO) {
+            streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+        }
+    }
+
+    LaunchedEffect(vaultMode, safTreeUri) {
+        refreshInspect()
+    }
 
     BackHandler {
         when {
@@ -204,6 +217,7 @@ fun BackedUpDiariesScreen(
             safTreeUri = repository.getSafTreeUri(vaultMode)
             safFolderLabel = repository.getSafFolderDisplayName(vaultMode)
             errorMsg = null
+            scope.launch { refreshInspect() }
         }
     }
 
@@ -222,8 +236,14 @@ fun BackedUpDiariesScreen(
                 errorMsg = "Please choose your Backup Folder first."
                 return@launch
             }
-            val key = passphraseInput.trim()
-            if (key.isEmpty()) {
+
+            val inspect = safInspect ?: withContext(Dispatchers.IO) {
+                streamCryptoEngine.inspectSafBackup(vaultMode, treeUri)
+            }.also { safInspect = it }
+
+            val needsKey = !inspect.exists || inspect.requiresCustomKey
+            val key = if (needsKey) passphraseInput.trim() else ""
+            if (needsKey && key.isEmpty()) {
                 errorMsg = "Please enter your Encryption Key."
                 return@launch
             }
@@ -266,7 +286,7 @@ fun BackedUpDiariesScreen(
         val currentBundle = unlockedBundle ?: return
         val key = unlockedPassphrase
         val treeUri = safTreeUri ?: repository.getSafTreeUri(vaultMode) ?: return
-        if (key.isBlank()) return
+        if (safInspect?.requiresCustomKey == true && key.isBlank()) return
 
         scope.launch {
             isUpdatingBackup = true
@@ -288,6 +308,7 @@ fun BackedUpDiariesScreen(
                     viewingDiary = null
                 }
                 pendingDeleteDiary = null
+                refreshInspect()
                 statusBanner = "Deleted \"${target.heading.ifBlank { "Untitled Diary" }}\" from backup."
             } catch (err: Throwable) {
                 errorMsg = err.message ?: "Failed to update backup file."
@@ -523,9 +544,10 @@ fun BackedUpDiariesScreen(
                         }
                     }
 
+                    val resolvedArchiveName = safInspect?.fileName?.takeIf { it.isNotBlank() } ?: vaultCfg.dbFilename
                     Text(
                         text = if (safTreeUri != null) {
-                            "${safFolderLabel.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}/${vaultCfg.dbFilename}"
+                            "${safFolderLabel.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}/$resolvedArchiveName"
                         } else {
                             "Choose the folder containing your ${vaultCfg.safFolderName} backup."
                         },
@@ -561,6 +583,7 @@ fun BackedUpDiariesScreen(
                 }
 
                 // Unlock Key Card
+                val isAppManagedV3 = safInspect?.let { it.exists && !it.requiresCustomKey } == true
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -590,76 +613,82 @@ fun BackedUpDiariesScreen(
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
                     Text(
-                        text = "Enter your Encryption Key to decrypt and browse diaries stored inside ${vaultCfg.safFolderName}/${vaultCfg.dbFilename}.",
+                        text = if (isAppManagedV3) {
+                            "App-Managed LKSTRM03 vault detected in ${vaultCfg.safFolderName}/${safInspect?.fileName?.ifBlank { vaultCfg.dbFilename } ?: vaultCfg.dbFilename}. Tap below to decrypt and browse backed-up entries."
+                        } else {
+                            "Enter your Encryption Key to decrypt and browse entries stored inside ${vaultCfg.safFolderName}/${vaultCfg.dbFilename}."
+                        },
                         fontFamily = LikkhoFontFamilies.Sans,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = colors.muted
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .alpha(if (isUnlocking || isCoolingDown) 0.5f else 1f)
-                            .background(colors.surface)
-                            .border(1.dp, colors.border)
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterStart
+                    if (!isAppManagedV3) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .alpha(if (isUnlocking || isCoolingDown) 0.5f else 1f)
+                                .background(colors.surface)
+                                .border(1.dp, colors.border)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (passphraseInput.isEmpty()) {
-                                Text(
-                                    text = "Enter encryption key",
-                                    fontFamily = LikkhoFontFamilies.Sans,
-                                    fontSize = 12.sp,
-                                    color = colors.muted
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (passphraseInput.isEmpty()) {
+                                    Text(
+                                        text = "Enter encryption key",
+                                        fontFamily = LikkhoFontFamilies.Sans,
+                                        fontSize = 12.sp,
+                                        color = colors.muted
+                                    )
+                                }
+                                BasicTextField(
+                                    value = passphraseInput,
+                                    onValueChange = {
+                                        passphraseInput = it
+                                        errorMsg = null
+                                    },
+                                    enabled = !isUnlocking && !isCoolingDown,
+                                    singleLine = true,
+                                    visualTransformation = if (showKeyText) {
+                                        VisualTransformation.None
+                                    } else {
+                                        PasswordVisualTransformation()
+                                    },
+                                    textStyle = TextStyle(
+                                        fontFamily = LikkhoFontFamilies.Mono,
+                                        fontSize = 13.sp,
+                                        color = colors.text
+                                    ),
+                                    cursorBrush = SolidColor(colors.accent),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { if (!isUnlocking && !isCoolingDown) handleUnlockBackup() }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            BasicTextField(
-                                value = passphraseInput,
-                                onValueChange = {
-                                    passphraseInput = it
-                                    errorMsg = null
-                                },
-                                enabled = !isUnlocking && !isCoolingDown,
-                                singleLine = true,
-                                visualTransformation = if (showKeyText) {
-                                    VisualTransformation.None
-                                } else {
-                                    PasswordVisualTransformation()
-                                },
-                                textStyle = TextStyle(
-                                    fontFamily = LikkhoFontFamilies.Mono,
-                                    fontSize = 13.sp,
-                                    color = colors.text
-                                ),
-                                cursorBrush = SolidColor(colors.accent),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Password,
-                                    imeAction = ImeAction.Done
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onDone = { if (!isUnlocking && !isCoolingDown) handleUnlockBackup() }
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clickable { showKeyText = !showKeyText },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (showKeyText) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = "Toggle key visibility",
-                                tint = colors.muted,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clickable { showKeyText = !showKeyText },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (showKeyText) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = "Toggle key visibility",
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
 
@@ -694,6 +723,7 @@ fun BackedUpDiariesScreen(
                             text = when {
                                 isCoolingDown -> "Wait ${cooldownSec}s"
                                 isUnlocking -> "Decrypting Vault..."
+                                isAppManagedV3 -> "Unlock Protected Backup (1-Tap)"
                                 else -> "Unlock Backed-up Diaries"
                             },
                             fontFamily = LikkhoFontFamilies.Sans,
@@ -773,6 +803,7 @@ fun BackedUpDiariesScreen(
             }
 
             // Vault summary strip
+            val secretMediaCount = unlockedBundle?.secretMediaItems?.size ?: 0
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -782,13 +813,22 @@ fun BackedUpDiariesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Vault Folder: ${vaultCfg.safFolderName}",
+                    text = "Store: ${vaultCfg.safFolderName}/${safInspect?.fileName?.ifBlank { vaultCfg.dbFilename } ?: vaultCfg.dbFilename}",
                     fontFamily = LikkhoFontFamilies.Mono,
                     fontSize = 11.sp,
-                    color = colors.muted
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "$totalCount ${if (totalCount == 1) "entry" else "entries"}",
+                    text = buildString {
+                        append("$totalCount ${if (totalCount == 1) "entry" else "entries"}")
+                        if (vaultMode == VaultMode.DECOY && secretMediaCount > 0) {
+                            append(" · $secretMediaCount vault files")
+                        }
+                    },
                     fontFamily = LikkhoFontFamilies.Mono,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
