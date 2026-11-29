@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,8 +87,10 @@ import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.export.NativeExportEngine
 import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.DiaryLog
+import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
 import com.likkho.diary.nativeapp.model.VaultMode
+import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
@@ -126,6 +130,19 @@ private const val DEFAULT_GITHUB_REPO = "fofoxoxo/Likkho"
 private const val AUTHOR_NAME = "Sayan Saha"
 private const val AUTHOR_EMAIL = "sayan996969saha@gmail.com"
 private const val GITHUB_REPO_URL = "https://github.com/fofoxoxo/Likkho"
+private val TODO_RETENTION_OPTIONS = listOf(1, 3, 7, 14, 30, 0)
+
+private fun formatTodoRetentionLabel(days: Int): String = when (days) {
+    0 -> "Never"
+    1 -> "1 day"
+    else -> "$days days"
+}
+
+private fun formatTodoRetentionBadge(days: Int): String = when (days) {
+    0 -> "NEVER"
+    1 -> "1 DAY"
+    else -> "$days DAYS"
+}
 
 /**
  * Native Compose Settings Screen & Sub-Pages (1:1 parity with `src/components/SettingsPage.tsx`).
@@ -146,6 +163,7 @@ fun SettingsScreen(
     onBundleRestored: (VaultBackupBundle) -> Unit,
     onRestoreSingleDiary: (DiaryLog) -> Unit,
     onLegacyPrimaryLogsMigrated: (List<DiaryLog>) -> Unit = {},
+    onTodosUpdated: (List<TodoItem>) -> Unit = {},
     onSwitchedToPrimaryVault: () -> Unit,
     onClearAllDataCompleted: () -> Unit,
     onBack: () -> Unit,
@@ -163,6 +181,8 @@ fun SettingsScreen(
     var hasPrimaryPasscode by remember(vaultMode) { mutableStateOf(repository.hasPrimaryPasscode()) }
     var hasDecoyPasscode by remember(vaultMode) { mutableStateOf(repository.hasDecoyPasscode()) }
     var isBiometricEnabled by remember(vaultMode) { mutableStateOf(repository.isBiometricEnabled()) }
+    var todoRetentionDays by remember(vaultMode) { mutableIntStateOf(repository.getTodoRetentionDays()) }
+    var isUpdatingRetention by remember { mutableStateOf(false) }
 
     // Passcode setup dialog state (supports both Everyday vault PIN and Secret Writing PIN / 10s-hold covert gesture)
     var showPasscodeDialog by remember { mutableStateOf(false) }
@@ -523,22 +543,172 @@ fun SettingsScreen(
                 }
             }
 
-            // Group 3: Backup (Strictly isolated by vault mode)
+            // Group 3: To-Do Auto-Retention (Main Space only)
+            if (vaultMode == VaultMode.PRIMARY) {
+                SettingsGroup(title = "TO-DO AUTO-RETENTION") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Schedule,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Keep Unpinned To-Dos For",
+                                fontFamily = LikkhoFontFamilies.Serif,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = colors.text
+                            )
+                            Text(
+                                text = "Expired unpinned to-dos clean up automatically. Pinned to-dos always stay.",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 12.sp,
+                                color = colors.muted
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(colors.surface)
+                                .border(1.dp, colors.border)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = formatTodoRetentionBadge(todoRetentionDays),
+                                fontFamily = LikkhoFontFamilies.Mono,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                color = colors.accent
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TODO_RETENTION_OPTIONS.chunked(3).forEach { rowOptions ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowOptions.forEach { days ->
+                                    val selected = todoRetentionDays == days
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .alpha(if (isUpdatingRetention) 0.6f else 1f)
+                                            .background(
+                                                if (selected) colors.accent.copy(alpha = 0.12f)
+                                                else colors.surface
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (selected) colors.accent else colors.border
+                                            )
+                                            .clickable(enabled = !isUpdatingRetention) {
+                                                isUpdatingRetention = true
+                                                scope.launch {
+                                                    val (afterList, removedCount) = withContext(Dispatchers.IO) {
+                                                        val before = repository.loadTodos(VaultMode.PRIMARY)
+                                                        repository.setTodoRetentionDays(days)
+                                                        val after = repository.pruneExpiredTodos(VaultMode.PRIMARY)
+                                                        val afterIds = after.map { it.id }.toSet()
+                                                        val removedIds = before.map { it.id }.filterNot { it in afterIds }
+                                                        removedIds.forEach {
+                                                            TodoNotificationScheduler.cancelAllForTodo(context, it)
+                                                        }
+                                                        TodoNotificationScheduler.resyncAll(context, after)
+                                                        after to removedIds.size
+                                                    }
+                                                    todoRetentionDays = days
+                                                    isUpdatingRetention = false
+                                                    onTodosUpdated(afterList)
+                                                    statusToast = when {
+                                                        removedCount > 0 ->
+                                                            "To-Do retention set to ${formatTodoRetentionLabel(days)} · pruned $removedCount expired ${if (removedCount == 1) "to-do" else "to-dos"} (${afterList.size} remaining)."
+                                                        days == 0 ->
+                                                            "To-Do retention set to Never · unpinned to-dos kept indefinitely (${afterList.size} kept)."
+                                                        else ->
+                                                            "To-Do retention set to ${formatTodoRetentionLabel(days)} · 0 expired to-dos removed (${afterList.size} kept)."
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = formatTodoRetentionLabel(days),
+                                            fontFamily = LikkhoFontFamilies.Sans,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 12.sp,
+                                            color = if (selected) colors.accent else colors.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Group 4: Backup (Strictly isolated by vault mode)
             if (vaultMode == VaultMode.PRIMARY) {
                 SettingsGroup(title = "BACKUP") {
                     SettingsNavRow(
                         icon = Icons.Outlined.Restore,
                         title = "Backup & Restore",
-                        subtitle = "Encrypted LKSTRM02 backup of notes, trackers, reminders, documents & passwords",
+                        subtitle = "Hybrid LKSTRM03 encrypted backup to .lk_store folder",
                         onClick = { currentSubPage = SettingsSubPage.BACKUP_RESTORE }
                     )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface.copy(alpha = 0.6f))
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "BACKUP SCOPE",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.6.sp,
+                            color = colors.muted
+                        )
+                        Text(
+                            text = "Included: Quick Notes · Habits · Documents · Passwords",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = colors.text
+                        )
+                        Text(
+                            text = "Excluded (device-only): To-Dos stay local and auto-clean per retention settings.",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 11.sp,
+                            color = colors.muted
+                        )
+                    }
                 }
             } else {
                 SettingsGroup(title = "VAULT & BACKUP") {
                     SettingsNavRow(
                         icon = Icons.Outlined.Restore,
                         title = "Backup & Restore",
-                        subtitle = "Encrypted LKSTRM02 streaming backup to device folder",
+                        subtitle = "Hybrid LKSTRM03 streaming backup to .lk_store folder",
                         onClick = { currentSubPage = SettingsSubPage.BACKUP_RESTORE }
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -1104,7 +1274,7 @@ private fun LegalAndAboutSubScreen(
             LegalSectionCard(
                 title = "1. Privacy Policy",
                 paragraphs = listOf(
-                    "Likkho operates on a strict local-first, zero-server-storage architecture. Your notes, recurring trackers, reminders, personal documents, passwords, and passcodes remain exclusively on your device.",
+                    "Likkho operates on a strict local-first, zero-server-storage architecture. Your habits, to-dos, alarms, documents, passwords, notes, and passcodes remain exclusively on your device.",
                     "On Android, vault JSON records are encrypted at rest inside app-private storage using AndroidKeyStore AES-256-GCM keys, and screenshots/app switcher previews are protected with FLAG_SECURE when locked or configured.",
                     "Network requests are only initiated manually by you when checking GitHub Releases for app updates."
                 )
@@ -1113,8 +1283,8 @@ private fun LegalAndAboutSubScreen(
             LegalSectionCard(
                 title = "2. Terms of Service",
                 paragraphs = listOf(
-                    "Likkho is provided \"as is\" as a private personal organizer and workspace. Because no cloud servers hold your passcodes or encryption keys, lost PINs or forgotten Backup Encryption Keys cannot be recovered by the developer.",
-                    "Please maintain regular encrypted LKSTRM02 backups to your selected Storage Access Framework folder or export `.zip` archives."
+                    "Likkho is provided \"as is\" as a private personal organizer and workspace. Because no cloud servers hold your passcodes or encryption keys, lost PINs or forgotten Personal Encryption Keys cannot be recovered by the developer.",
+                    "Please maintain regular encrypted LKSTRM03 backups to your selected Storage Access Framework folder or export `.zip` archives."
                 )
             )
 
@@ -1122,9 +1292,9 @@ private fun LegalAndAboutSubScreen(
                 title = "3. Security & Cryptography Architecture",
                 paragraphs = listOf(
                     if (vaultMode == VaultMode.DECOY) {
-                        "Streaming Vault Backups (`decoy_vault.db`) use 1.5 MB chunked AES-256-GCM framing (`LKSTRM02`) with 210,000-iteration PBKDF2 SHA-512 key derivation, completely isolated from Everyday vault storage."
+                        "Hybrid Vault Backups (`store_02.lkdb`) use 1.5 MB chunked AES-256-GCM framing (`LKSTRM03`) with dual 256-byte key slots and 210,000-iteration PBKDF2 SHA-512 key derivation, completely isolated from Everyday storage."
                     } else {
-                        "Streaming Vault Backups (`real_vault.db`) use 1.5 MB chunked AES-256-GCM framing (`LKSTRM02`) with PBKDF2 key derivation and AndroidKeyStore hardware-backed local encryption."
+                        "Hybrid Vault Backups (`store_01.lkdb`) use 1.5 MB chunked AES-256-GCM framing (`LKSTRM03`) with App-Managed protection plus optional Personal Encryption Key locking and AndroidKeyStore hardware-backed local encryption."
                     }
                 )
             )
@@ -1192,7 +1362,7 @@ private fun LegalAndAboutSubScreen(
                     text = if (vaultMode == VaultMode.DECOY) {
                         "Export all Secret Writing entries, attached photos, and voice notes as a standard `.zip` archive, or permanently wipe local app data."
                     } else {
-                        "Export all quick notes, trackers, reminders, documents, and saved passwords as a standard `.zip` archive, or permanently wipe all local app data."
+                        "Export all habits, to-dos, alarms, documents, passwords, and quick notes as a standard `.zip` archive, or permanently wipe all local app data."
                     },
                     fontFamily = LikkhoFontFamilies.Sans,
                     fontSize = 12.sp,

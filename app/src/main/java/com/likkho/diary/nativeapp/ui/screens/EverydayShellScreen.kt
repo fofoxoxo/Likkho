@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Search
@@ -85,11 +84,6 @@ enum class EverydayTab(
     VAULT("Vault", Icons.Outlined.VpnKey)
 }
 
-private enum class VaultSubSection(val label: String, val icon: ImageVector) {
-    DOCUMENTS("Documents", Icons.Outlined.Description),
-    PASSWORDS("Passwords", Icons.Outlined.VpnKey)
-}
-
 /**
  * Main Space 2-Tab Navigation Shell (`VaultMode.PRIMARY`).
  *
@@ -127,7 +121,7 @@ fun EverydayShellScreen(
     val haptic = LocalHapticFeedback.current
 
     var activeTab by rememberSaveable { mutableStateOf(EverydayTab.HABITS) }
-    var vaultSubSection by rememberSaveable { mutableStateOf(VaultSubSection.DOCUMENTS) }
+    var vaultSubSection by rememberSaveable { mutableStateOf(EverydayVaultSection.DOCUMENTS) }
 
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -277,80 +271,19 @@ fun EverydayShellScreen(
                         }
 
                         EverydayTab.VAULT -> {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.surface)
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    VaultSubSection.entries.forEach { section ->
-                                        val selected = vaultSubSection == section
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(34.dp)
-                                                .background(
-                                                    if (selected) colors.accent.copy(alpha = 0.12f)
-                                                    else colors.bg
-                                                )
-                                                .border(
-                                                    LikkhoHairlineBorder,
-                                                    if (selected) colors.accent else colors.border,
-                                                    RectangleShape
-                                                )
-                                                .clickable { vaultSubSection = section },
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = section.icon,
-                                                contentDescription = null,
-                                                tint = if (selected) colors.accent else colors.muted,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = section.label,
-                                                fontFamily = LikkhoFontFamilies.Sans,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                fontSize = 12.sp,
-                                                color = if (selected) colors.accent else colors.text
-                                            )
-                                        }
-                                    }
-                                }
-                                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f)
-                                ) {
-                                    when (vaultSubSection) {
-                                        VaultSubSection.DOCUMENTS -> {
-                                            DocumentsTabScreen(
-                                                documents = documents,
-                                                searchQuery = searchQuery,
-                                                vaultMode = VaultMode.PRIMARY,
-                                                repository = repository,
-                                                onDocumentsUpdated = onDocumentsUpdated,
-                                                onSystemPickerStateChanged = onSystemPickerStateChanged
-                                            )
-                                        }
-                                        VaultSubSection.PASSWORDS -> {
-                                            PasswordsTabScreen(
-                                                passwords = savedPasswords,
-                                                searchQuery = searchQuery,
-                                                vaultMode = VaultMode.PRIMARY,
-                                                repository = repository,
-                                                onPasswordsUpdated = onPasswordsUpdated
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            EverydayVaultTabScreen(
+                                documents = documents,
+                                savedPasswords = savedPasswords,
+                                searchQuery = searchQuery,
+                                vaultMode = VaultMode.PRIMARY,
+                                repository = repository,
+                                onDocumentsUpdated = onDocumentsUpdated,
+                                onPasswordsUpdated = onPasswordsUpdated,
+                                onSystemPickerStateChanged = onSystemPickerStateChanged,
+                                selectedSection = vaultSubSection,
+                                onSectionChanged = { vaultSubSection = it },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     }
                 }

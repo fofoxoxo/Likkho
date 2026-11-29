@@ -387,6 +387,9 @@ class NativeMainActivity : FragmentActivity() {
                                             legacyPrimaryLogsCount = 0
                                             statusBanner = "Moved legacy diaries into Secret Writing."
                                         },
+                                        onTodosUpdated = { updatedTodos ->
+                                            todos = updatedTodos
+                                        },
                                         onSwitchedToPrimaryVault = {
                                             onVaultUnlocked(VaultMode.PRIMARY)
                                         },
