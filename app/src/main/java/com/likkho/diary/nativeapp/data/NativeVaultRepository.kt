@@ -1105,6 +1105,13 @@ class NativeVaultRepository(context: Context) {
         return hash
     }
 
+    fun clearEncryptionKeyPassphrase(mode: VaultMode) = synchronized(vaultIoLock) {
+        val file = File(vaultDir(mode), FILE_KEY_HASH)
+        if (file.exists()) {
+            runCatching { file.delete() }
+        }
+    }
+
     fun restorePreHashedEncryptionKeyHint(mode: VaultMode, existingHash: String) {
         val clean = existingHash.trim()
         if (clean.isNotEmpty()) {

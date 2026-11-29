@@ -23,7 +23,7 @@
   - Extend `VaultModels.kt` with `HabitMode` (`BUILD`, `QUIT`, `HISAAB`), `HabitScheduleType` (`DAILY`, `WEEKDAYS`, `WEEKLY_TARGET`), habit tracking fields on `RecurringTracker` (preserving v3 Hisaab inference), `linkedTrackerId` on `StandaloneReminder`, `TodoItem` / `TodoChecklistEntry`, `SecretMediaType` (`PHOTO`, `VIDEO`, `AUDIO`, `TEXT`), `SecretVaultMediaItem`, `VaultBackupBundle.secretMediaItems`, and `EncryptedVaultMetadata` (`usesCustomKey`, `formatVersion`).
   - Extend `NativeVaultRepository.kt` with `todos.enc` CRUD, To-Do Auto-Retention settings (`getTodoRetentionDays` / `setTodoRetentionDays` / `pruneExpiredTodos`), Second Space `.nomedia` multimedia sandbox (`vault_media` & `vault_media_thumbs`) with non-destructive `importSecretMediaFromUri` + bounded thumbnails, `secret_media.enc` CRUD, and metadata fields.
 
-- [ ] **Step 2 — Hybrid Envelope Encryption Engine (`LKSTRM03`) & Backup/Restore UX Upgrade**
+- [x] **Step 2 — Hybrid Envelope Encryption Engine (`LKSTRM03`) & Backup/Restore UX Upgrade**
   - Upgrade `StreamCryptoEngine.kt` to support **`LKSTRM03` Hybrid Envelope Encryption**:
     - Always encrypt backup payload with a random 256-bit File Master Key (FMK).
     - Slot 1 (App-Managed Envelope): FMK wrapped by an app-hardened vault master key so user gets 1-tap encrypted backups without typing a key (unreadable binary garbage outside Likkho).
@@ -68,3 +68,4 @@
 ## Progress Log
 - **Initialized:** Deleted legacy `NATIVE_MIGRATION_PLAN.md` and `V3_OVERHAUL_PLAN.md`, created `plan.md` for Likkho v4.0 Overhaul.
 - **Step 1 Completed:** Configured stealth SAF naming (`.lk_store/store_01.lkdb` & `store_02.lkdb`) with legacy fallback lookup (`StreamCryptoEngine.kt`, `VaultConfig.kt`), added v4.0 Habit/To-Do/Second-Space Multimedia data models (`VaultModels.kt`), and implemented `todos.enc` CRUD, To-Do Auto-Retention pruning, and `.nomedia` Second Space multimedia sandbox import/thumbnailing (`NativeVaultRepository.kt`).
+- **Step 2 Completed:** Implemented `LKSTRM03` Hybrid Envelope Encryption (`StreamCryptoEngine.kt`) with 256-byte dual key slots (App-Managed 1-tap encryption + optional Personal Key lock & instant post-backup envelope re-keying), selective Main/Second Space backup scope (To-Dos excluded, Second Space `secretMediaItems` chunked), legacy `LKSTRM02`/`LKSTRM01`/`WIKILOG_VAULT_V1` restore compatibility, and updated `BackupRestoreScreen.kt` + `NativeVaultRepository.kt`.

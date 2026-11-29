@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.likkho.diary.nativeapp.crypto.InvalidEncryptionKeyException
+import com.likkho.diary.nativeapp.crypto.SafBackupInspectResult
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.model.CustomFontItem
@@ -94,14 +95,15 @@ private data class BackupStatusBanner(
 )
 
 /**
- * Native Streaming Backup & Restore Screen powered by [StreamCryptoEngine].
+ * Native Hybrid Envelope Backup & Restore Screen (`LKSTRM03` + legacy `LKSTRM02`/`LKSTRM01`/`WIKILOG_VAULT_V1`).
  *
- * Parity with `src/components/BackupRestorePage.tsx`:
- * - SAF Backup Folder picker (`OpenDocumentTree` with persistent URI grant)
- * - Set Encryption Key (PBKDF2 / SHA verification hint)
- * - Streaming `LKSTRM02` AES-256-GCM Backup with per-item progress bar
- * - Streaming `LKSTRM02`/`LKSTRM01`/legacy `WIKILOG_VAULT_V1` Restore
- * - Shared progressive brute-force cooldown guard
+ * Hybrid Security Model:
+ * - Instant 1-tap App-Managed Encryption: encrypts the archive using AES-256-GCM so external apps
+ *   and file managers only see unreadable binary data, with zero password friction.
+ * - Optional Personal Encryption Key Upgrade: lets the user lock an existing backup (even right after
+ *   backing up!) by re-wrapping the 256-byte envelope key slot in <1s without rewriting gigabytes of media.
+ * - Selective Scope: Main Space backs up Habits (+ linked reminders), Documents, Passwords, and Quick Notes
+ *   (excluding ephemeral To-Dos). Second Space backs up Secret Writing, Encrypted Text Files, and Hidden Media Vault.
  */
 @Composable
 fun BackupRestoreScreen(
@@ -129,20 +131,26 @@ fun BackupRestoreScreen(
     var backupMeta by remember(vaultMode) {
         mutableStateOf(repository.loadBackupMetadata(vaultMode))
     }
+    var safInspect by remember(vaultMode) {
+        mutableStateOf<SafBackupInspectResult?>(null)
+    }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
+    var currentPersonalKeyForRekey by remember(vaultMode) { mutableStateOf("") }
     var newKey by remember(vaultMode) { mutableStateOf("") }
     var confirmKey by remember(vaultMode) { mutableStateOf("") }
     var showKeyText by remember(vaultMode) { mutableStateOf(false) }
 
     var backupPassphrase by remember(vaultMode) { mutableStateOf("") }
     var restorePassphrase by remember(vaultMode) { mutableStateOf("") }
+    var showPostBackupKeyPrompt by remember(vaultMode) { mutableStateOf(false) }
 
     var statusBanner by remember { mutableStateOf<BackupStatusBanner?>(null) }
     var isBackingUp by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
-    val isBusy = isBackingUp || isRestoring
+    var isLockingKey by remember { mutableStateOf(false) }
+    val isBusy = isBackingUp || isRestoring || isLockingKey
 
     var progressCurrent by remember { mutableIntStateOf(0) }
     var progressTotal by remember { mutableIntStateOf(0) }
@@ -152,6 +160,17 @@ fun BackupRestoreScreen(
         mutableIntStateOf(repository.getRemainingPasscodeCooldownSeconds())
     }
     val isCoolingDown = cooldownSec > 0
+
+    suspend fun refreshInspect() {
+        val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
+        safInspect = withContext(Dispatchers.IO) {
+            streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+        }
+    }
+
+    LaunchedEffect(vaultMode, safTreeUri) {
+        refreshInspect()
+    }
 
     BackHandler {
         if (!isBusy) {
@@ -181,15 +200,20 @@ fun BackupRestoreScreen(
                 type = BackupStatusType.SUCCESS,
                 text = "Backup folder selected: ${safFolderLabel.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}"
             )
+            scope.launch { refreshInspect() }
         }
     }
 
-    fun handleSaveEncryptionKey() {
-        val trimmed = newKey.trim()
-        if (trimmed.length < 4) {
+    val hasPersonalKeySaved = !savedKeyHash.isNullOrBlank()
+    val existingBackupLockedByUserKey = safInspect?.let { it.exists && it.requiresCustomKey } == true
+    val existingBackupIsAppManagedV3 = safInspect?.let { it.exists && it.formatVersion >= 3 && !it.requiresCustomKey } == true
+
+    fun handleApplyOrSavePersonalKey() {
+        val trimmedNew = newKey.trim()
+        if (trimmedNew.length < 4) {
             statusBanner = BackupStatusBanner(
                 BackupStatusType.ERROR,
-                "Encryption Key must be at least 4 characters."
+                "Personal Encryption Key must be at least 4 characters."
             )
             return
         }
@@ -200,22 +224,95 @@ fun BackupRestoreScreen(
             )
             return
         }
+
         scope.launch {
-            val hash = withContext(Dispatchers.IO) {
-                repository.setEncryptionKeyPassphrase(vaultMode, trimmed)
+            val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
+            val canRekeyExisting = uri != null && safInspect?.let { it.exists && it.formatVersion >= 3 } == true
+
+            if (canRekeyExisting) {
+                val inspect = safInspect!!
+                val oldKeyTrimmed = currentPersonalKeyForRekey.trim()
+                if (inspect.requiresCustomKey && oldKeyTrimmed.isEmpty()) {
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.ERROR,
+                        "Enter your current Personal Key to re-lock the existing backup."
+                    )
+                    return@launch
+                }
+                isLockingKey = true
+                statusBanner = null
+                try {
+                    val updatedMeta = withContext(Dispatchers.IO) {
+                        streamCryptoEngine.applyPersonalKeyToExistingBackup(
+                            vaultMode = vaultMode,
+                            newPassphrase = trimmedNew,
+                            currentPassphrase = if (inspect.requiresCustomKey) oldKeyTrimmed else "",
+                            treeUri = uri
+                        )
+                    }
+                    withContext(Dispatchers.IO) { repository.resetPasscodeFailures() }
+                    savedKeyHash = updatedMeta.keyHintHash
+                    backupMeta = updatedMeta
+                    backupPassphrase = trimmedNew
+                    currentPersonalKeyForRekey = ""
+                    newKey = ""
+                    confirmKey = ""
+                    showPostBackupKeyPrompt = false
+                    refreshInspect()
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.SUCCESS,
+                        "Existing backup is now locked with your Personal Encryption Key."
+                    )
+                } catch (badKey: InvalidEncryptionKeyException) {
+                    val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
+                    statusBanner = if (fail.cooldownSeconds > 0) {
+                        cooldownSec = fail.cooldownSeconds
+                        BackupStatusBanner(
+                            BackupStatusType.ERROR,
+                            "Current key is incorrect. Locked for ${fail.cooldownSeconds}s."
+                        )
+                    } else {
+                        BackupStatusBanner(BackupStatusType.ERROR, badKey.message ?: "Current key is incorrect.")
+                    }
+                } catch (err: Throwable) {
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.ERROR,
+                        err.message ?: "Unable to lock backup with Personal Key."
+                    )
+                } finally {
+                    isLockingKey = false
+                }
+            } else {
+                val hash = withContext(Dispatchers.IO) {
+                    repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
+                }
+                savedKeyHash = hash
+                backupPassphrase = trimmedNew
+                newKey = ""
+                confirmKey = ""
+                statusBanner = BackupStatusBanner(
+                    BackupStatusType.SUCCESS,
+                    "Personal Encryption Key saved. Your next backup will lock with this key."
+                )
             }
-            savedKeyHash = hash
-            backupPassphrase = trimmed
-            newKey = ""
-            confirmKey = ""
+        }
+    }
+
+    fun handleSwitchToAppManagedFutureBackups() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                repository.clearEncryptionKeyPassphrase(vaultMode)
+            }
+            savedKeyHash = null
+            backupPassphrase = ""
             statusBanner = BackupStatusBanner(
                 BackupStatusType.SUCCESS,
-                "Encryption Key saved."
+                "App-Managed Encryption selected for future backups."
             )
         }
     }
 
-    fun handleStartBackup() {
+    fun handleStartBackup(forceAppManaged: Boolean = false) {
         scope.launch {
             val rem = withContext(Dispatchers.IO) {
                 repository.getRemainingPasscodeCooldownSeconds()
@@ -236,11 +333,12 @@ fun BackupRestoreScreen(
                 )
                 return@launch
             }
-            val key = backupPassphrase.trim()
-            if (key.isEmpty()) {
+
+            val effectiveKey = if (forceAppManaged) "" else backupPassphrase.trim()
+            if (!forceAppManaged && hasPersonalKeySaved && effectiveKey.isEmpty()) {
                 statusBanner = BackupStatusBanner(
                     BackupStatusType.ERROR,
-                    "Please enter your Encryption Key."
+                    "Enter your Personal Encryption Key (or switch to App-Managed Backup)."
                 )
                 return@launch
             }
@@ -252,30 +350,40 @@ fun BackupRestoreScreen(
             statusBanner = null
 
             try {
-                val keyMatches = withContext(Dispatchers.IO) {
-                    val existing = repository.getEncryptionKeyHintHash(vaultMode)
-                    if (existing != null) repository.verifyEncryptionKeyPassphrase(vaultMode, key) else true
-                }
-                if (!keyMatches) {
-                    val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
-                    statusBanner = if (fail.cooldownSeconds > 0) {
-                        cooldownSec = fail.cooldownSeconds
-                        BackupStatusBanner(
-                            BackupStatusType.ERROR,
-                            "Incorrect Encryption Key. Locked for ${fail.cooldownSeconds}s."
-                        )
-                    } else {
-                        BackupStatusBanner(BackupStatusType.ERROR, "Incorrect Encryption Key.")
+                if (effectiveKey.isNotEmpty()) {
+                    val keyMatches = withContext(Dispatchers.IO) {
+                        val existing = repository.getEncryptionKeyHintHash(vaultMode)
+                        if (existing != null) repository.verifyEncryptionKeyPassphrase(vaultMode, effectiveKey) else true
                     }
-                    isBackingUp = false
-                    return@launch
+                    if (!keyMatches) {
+                        val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
+                        statusBanner = if (fail.cooldownSeconds > 0) {
+                            cooldownSec = fail.cooldownSeconds
+                            BackupStatusBanner(
+                                BackupStatusType.ERROR,
+                                "Incorrect Encryption Key. Locked for ${fail.cooldownSeconds}s."
+                            )
+                        } else {
+                            BackupStatusBanner(BackupStatusType.ERROR, "Incorrect Encryption Key.")
+                        }
+                        isBackingUp = false
+                        return@launch
+                    }
                 }
 
                 val trackers = withContext(Dispatchers.IO) { repository.loadTrackers(vaultMode) }
-                val reminders = withContext(Dispatchers.IO) { repository.loadReminders(vaultMode) }
+                val allReminders = withContext(Dispatchers.IO) { repository.loadReminders(vaultMode) }
+                val reminders = if (vaultMode == VaultMode.PRIMARY) {
+                    allReminders.filter { !it.linkedTrackerId.isNullOrBlank() }
+                } else {
+                    allReminders
+                }
                 val documents = withContext(Dispatchers.IO) { repository.loadDocuments(vaultMode) }
                 val savedPasswords = withContext(Dispatchers.IO) { repository.loadSavedPasswords(vaultMode) }
                 val quickNotes = withContext(Dispatchers.IO) { repository.loadQuickNotes(vaultMode) }
+                val secretMedia = withContext(Dispatchers.IO) {
+                    if (vaultMode == VaultMode.DECOY) repository.loadSecretMediaItems(vaultMode) else emptyList()
+                }
                 val effectiveFonts = withContext(Dispatchers.IO) {
                     customFonts.ifEmpty { repository.loadCustomFonts(vaultMode) }
                 }
@@ -292,13 +400,14 @@ fun BackupRestoreScreen(
                     quickNotes = quickNotes,
                     trackers = trackers,
                     reminders = reminders,
-                    documents = documents
+                    documents = documents,
+                    secretMediaItems = secretMedia
                 )
 
                 val result = withContext(Dispatchers.IO) {
                     streamCryptoEngine.backupVaultToSafTree(
                         bundle = bundle,
-                        passphrase = key,
+                        passphrase = effectiveKey,
                         vaultMode = vaultMode,
                         treeUri = uri
                     ) { currentItem, totalItems, bytesWritten ->
@@ -310,14 +419,24 @@ fun BackupRestoreScreen(
                     }
                 }
 
-                val nextHash = withContext(Dispatchers.IO) {
-                    repository.getEncryptionKeyHintHash(vaultMode)
-                        ?: repository.setEncryptionKeyPassphrase(vaultMode, key)
+                if (effectiveKey.isNotEmpty()) {
+                    savedKeyHash = withContext(Dispatchers.IO) {
+                        repository.getEncryptionKeyHintHash(vaultMode)
+                            ?: repository.setEncryptionKeyPassphrase(vaultMode, effectiveKey)
+                    }
+                    showPostBackupKeyPrompt = false
+                } else {
+                    if (forceAppManaged) {
+                        withContext(Dispatchers.IO) { repository.clearEncryptionKeyPassphrase(vaultMode) }
+                        savedKeyHash = null
+                    }
+                    showPostBackupKeyPrompt = true
                 }
-                savedKeyHash = nextHash
                 backupMeta = withContext(Dispatchers.IO) { repository.loadBackupMetadata(vaultMode) }
+                refreshInspect()
 
                 val countNoun = if (vaultMode == VaultMode.PRIMARY) "items" else "entries"
+                val modeTag = if (effectiveKey.isNotEmpty()) "Personal Key Locked" else "App-Managed Encrypted"
                 statusBanner = if (result.failedMediaCount > 0) {
                     BackupStatusBanner(
                         BackupStatusType.ERROR,
@@ -326,7 +445,7 @@ fun BackupRestoreScreen(
                 } else {
                     BackupStatusBanner(
                         BackupStatusType.SUCCESS,
-                        "Backup completed successfully (${result.entryCount} $countNoun · ${formatReadableSize(result.totalBytes)})."
+                        "Backup completed ($modeTag · ${result.entryCount} $countNoun · ${formatReadableSize(result.totalBytes)})."
                     )
                 }
             } catch (err: Throwable) {
@@ -361,11 +480,23 @@ fun BackupRestoreScreen(
                 )
                 return@launch
             }
-            val key = restorePassphrase.trim()
-            if (key.isEmpty()) {
+            val inspect = withContext(Dispatchers.IO) {
+                streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+            }
+            safInspect = inspect
+            if (!inspect.exists) {
                 statusBanner = BackupStatusBanner(
                     BackupStatusType.ERROR,
-                    "Please enter your Encryption Key."
+                    "No backup file found in selected folder."
+                )
+                return@launch
+            }
+
+            val key = restorePassphrase.trim()
+            if (inspect.requiresCustomKey && key.isEmpty()) {
+                statusBanner = BackupStatusBanner(
+                    BackupStatusType.ERROR,
+                    "This backup is locked. Please enter your Personal Encryption Key."
                 )
                 return@launch
             }
@@ -384,7 +515,12 @@ fun BackupRestoreScreen(
 
                 withContext(Dispatchers.IO) {
                     repository.resetPasscodeFailures()
-                    savedKeyHash = repository.setEncryptionKeyPassphrase(vaultMode, key)
+                    if (inspect.requiresCustomKey && key.isNotEmpty()) {
+                        savedKeyHash = repository.setEncryptionKeyPassphrase(vaultMode, key)
+                    } else if (!inspect.requiresCustomKey) {
+                        repository.clearEncryptionKeyPassphrase(vaultMode)
+                        savedKeyHash = null
+                    }
                     repository.saveLogs(vaultMode, restoredBundle.logs)
                     repository.saveCustomFonts(vaultMode, restoredBundle.customFonts)
                     repository.saveMicSettings(vaultMode, restoredBundle.micSettings)
@@ -393,12 +529,17 @@ fun BackupRestoreScreen(
                     repository.saveTrackers(vaultMode, restoredBundle.trackers)
                     repository.saveReminders(vaultMode, restoredBundle.reminders)
                     repository.saveDocuments(vaultMode, restoredBundle.documents)
+                    if (vaultMode == VaultMode.DECOY) {
+                        repository.saveSecretMediaItems(vaultMode, restoredBundle.secretMediaItems)
+                    }
                 }
 
                 savedKeyHash = withContext(Dispatchers.IO) { repository.getEncryptionKeyHintHash(vaultMode) }
                 backupMeta = withContext(Dispatchers.IO) { repository.loadBackupMetadata(vaultMode) }
+                refreshInspect()
                 onBundleRestored(restoredBundle)
                 restorePassphrase = ""
+
                 val restoredCount = if (vaultMode == VaultMode.PRIMARY) {
                     restoredBundle.quickNotes.size +
                         restoredBundle.trackers.size +
@@ -406,7 +547,7 @@ fun BackupRestoreScreen(
                         restoredBundle.documents.size +
                         restoredBundle.savedPasswords.size
                 } else {
-                    restoredBundle.logs.size
+                    restoredBundle.logs.size + restoredBundle.secretMediaItems.size
                 }
                 val countNoun = if (vaultMode == VaultMode.PRIMARY) "items" else "entries"
                 statusBanner = if (restoredBundle.skippedMediaCount > 0) {
@@ -597,7 +738,7 @@ fun BackupRestoreScreen(
                     text = if (safTreeUri != null) {
                         "Location: ${safFolderLabel.ifEmpty { "Selected Storage" }}/${vaultCfg.safFolderName}/${vaultCfg.dbFilename}"
                     } else {
-                        "Select a device folder to store encrypted LKSTRM02 vault backups."
+                        "Choose a device folder to save encrypted vault backups (${vaultCfg.safFolderName}/${vaultCfg.dbFilename})."
                     },
                     fontFamily = LikkhoFontFamilies.Mono,
                     fontSize = 11.sp,
@@ -608,8 +749,9 @@ fun BackupRestoreScreen(
                     val dateStr = SimpleDateFormat("dd MMM yyyy · hh:mm a", Locale.ENGLISH)
                         .format(Date(backupMeta.lastBackupAt!!))
                     val unitLabel = if (vaultMode == VaultMode.PRIMARY) "items" else "entries"
+                    val encLabel = if (backupMeta.usesCustomKey) "Personal Key Locked" else "App-Managed"
                     Text(
-                        text = "Last Backup: $dateStr · ${backupMeta.entryCount} $unitLabel · ${formatReadableSize(backupMeta.sizeBytes)}",
+                        text = "Last Backup: $dateStr · ${backupMeta.entryCount} $unitLabel · ${formatReadableSize(backupMeta.sizeBytes)} · $encLabel",
                         fontFamily = LikkhoFontFamilies.Mono,
                         fontSize = 10.sp,
                         color = colors.muted
@@ -643,7 +785,62 @@ fun BackupRestoreScreen(
                 }
             }
 
-            // 2. Set Encryption Key
+            // 2. Hybrid Encryption Info & Post-Backup Key Upgrade Banner
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .border(1.dp, if (showPostBackupKeyPrompt) colors.emerald else colors.border)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = if (showPostBackupKeyPrompt) colors.emerald else colors.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Hybrid Encryption Protection",
+                        fontFamily = LikkhoFontFamilies.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = colors.text
+                    )
+                }
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+                Text(
+                    text = "• App-Managed (Default): 1-tap backup encrypted with AES-256-GCM. Other apps & file managers only see unreadable binary data, while Likkho restores it automatically without needing a password.",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = colors.text
+                )
+                Text(
+                    text = "• Personal Encryption Key (Optional Lock): Adds zero-knowledge protection—not even Likkho can decrypt the file without your key. You can lock any existing backup with a Personal Key right after creating it, without re-uploading media.",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = colors.muted
+                )
+                if (existingBackupIsAppManagedV3) {
+                    Text(
+                        text = "Current backup on disk uses App-Managed protection. Add a Personal Key below whenever you want extra password-only locking.",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = colors.emerald
+                    )
+                }
+            }
+
+            // 3. Streaming Backup
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -662,116 +859,51 @@ fun BackupRestoreScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Key,
+                            imageVector = Icons.Outlined.Save,
                             contentDescription = null,
                             tint = colors.accent,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Set Encryption Key",
+                            text = "Backup Now",
                             fontFamily = LikkhoFontFamilies.Serif,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
                             color = colors.text
                         )
                     }
-                    if (!savedKeyHash.isNullOrBlank()) {
-                        Text(
-                            text = "✓ Key Set",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            color = colors.emerald
-                        )
-                    }
-                }
-                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-
-                EncryptionKeyInputField(
-                    label = "Encryption Key",
-                    value = newKey,
-                    onValueChange = { newKey = it },
-                    placeholder = "Enter encryption key",
-                    showText = showKeyText,
-                    onToggleVisibility = { showKeyText = !showKeyText },
-                    enabled = !isBusy
-                )
-
-                EncryptionKeyInputField(
-                    label = "Confirm Encryption Key",
-                    value = confirmKey,
-                    onValueChange = { confirmKey = it },
-                    placeholder = "Confirm encryption key",
-                    showText = showKeyText,
-                    onToggleVisibility = null,
-                    enabled = !isBusy
-                )
-
-                Row(
-                    modifier = Modifier
-                        .height(40.dp)
-                        .alpha(if (isBusy) 0.5f else 1f)
-                        .background(colors.surface)
-                        .border(1.dp, colors.border)
-                        .clickable(enabled = !isBusy) { handleSaveEncryptionKey() }
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
                     Text(
-                        text = "Save Key",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        color = colors.text
-                    )
-                }
-            }
-
-            // 3. Streaming Backup
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .border(1.dp, colors.border)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Save,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Backup",
-                        fontFamily = LikkhoFontFamilies.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = colors.text
+                        text = if (hasPersonalKeySaved) "Personal Key Mode" else "App-Managed Mode",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontSize = 10.sp,
+                        color = if (hasPersonalKeySaved) colors.accent else colors.emerald
                     )
                 }
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-                EncryptionKeyInputField(
-                    label = "Encryption Key",
-                    value = backupPassphrase,
-                    onValueChange = { backupPassphrase = it },
-                    placeholder = "Enter encryption key",
-                    showText = showKeyText,
-                    onToggleVisibility = { showKeyText = !showKeyText },
-                    enabled = !isBusy && !isCoolingDown
+                Text(
+                    text = if (vaultMode == VaultMode.PRIMARY) {
+                        "Includes: Habits & habit reminders · Documents · Passwords · Hidden Quick Notes (To-Dos stay local)."
+                    } else {
+                        "Includes: Secret Writing & Long Notes · Encrypted Text Files · Hidden Media Vault."
+                    },
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = colors.muted
                 )
+
+                if (hasPersonalKeySaved) {
+                    EncryptionKeyInputField(
+                        label = "Personal Encryption Key",
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it },
+                        placeholder = "Enter your personal key",
+                        showText = showKeyText,
+                        onToggleVisibility = { showKeyText = !showKeyText },
+                        enabled = !isBusy && !isCoolingDown
+                    )
+                }
 
                 if (isBackingUp) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -799,7 +931,7 @@ fun BackupRestoreScreen(
                                     .height(6.dp)
                             )
                             Text(
-                                text = "Deriving key & encrypting manifest...",
+                                text = "Encrypting envelope & vault archive...",
                                 fontFamily = LikkhoFontFamilies.Mono,
                                 fontSize = 11.sp,
                                 color = colors.muted
@@ -814,7 +946,9 @@ fun BackupRestoreScreen(
                         .height(42.dp)
                         .alpha(if (isBusy || isCoolingDown) 0.5f else 1f)
                         .background(colors.accent)
-                        .clickable(enabled = !isBusy && !isCoolingDown) { handleStartBackup() },
+                        .clickable(enabled = !isBusy && !isCoolingDown) {
+                            handleStartBackup(forceAppManaged = false)
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -829,7 +963,8 @@ fun BackupRestoreScreen(
                         text = when {
                             isCoolingDown -> "Wait ${cooldownSec}s"
                             isBackingUp -> "Backing up..."
-                            else -> "Backup"
+                            hasPersonalKeySaved -> "Backup with Personal Key"
+                            else -> "Instant Backup (App-Managed)"
                         },
                         fontFamily = LikkhoFontFamilies.Sans,
                         fontWeight = FontWeight.SemiBold,
@@ -837,9 +972,146 @@ fun BackupRestoreScreen(
                         color = Color.White
                     )
                 }
+
+                if (hasPersonalKeySaved) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Or run 1-tap App-Managed backup instead",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 11.sp,
+                            color = colors.muted
+                        )
+                        Text(
+                            text = "Switch to App-Managed",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            color = colors.accent,
+                            modifier = Modifier.clickable(enabled = !isBusy) {
+                                handleSwitchToAppManagedFutureBackups()
+                            }
+                        )
+                    }
+                }
             }
 
-            // 4. Streaming Restore
+            // 4. Add / Update Personal Encryption Key (Works on existing backup in <1s!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bg)
+                    .border(1.dp, if (showPostBackupKeyPrompt) colors.accent else colors.border)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = when {
+                                existingBackupIsAppManagedV3 -> "Lock Backup with Personal Key"
+                                existingBackupLockedByUserKey -> "Change Personal Encryption Key"
+                                else -> "Personal Encryption Key (Optional)"
+                            },
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = colors.text
+                        )
+                    }
+                    if (hasPersonalKeySaved) {
+                        Text(
+                            text = "✓ Key Set",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = colors.emerald
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+                if (existingBackupLockedByUserKey) {
+                    EncryptionKeyInputField(
+                        label = "Current Personal Key",
+                        value = currentPersonalKeyForRekey,
+                        onValueChange = { currentPersonalKeyForRekey = it },
+                        placeholder = "Enter existing key to re-lock",
+                        showText = showKeyText,
+                        onToggleVisibility = { showKeyText = !showKeyText },
+                        enabled = !isBusy && !isCoolingDown
+                    )
+                }
+
+                EncryptionKeyInputField(
+                    label = if (existingBackupLockedByUserKey) "New Personal Key" else "Personal Encryption Key",
+                    value = newKey,
+                    onValueChange = { newKey = it },
+                    placeholder = "Minimum 4 characters",
+                    showText = showKeyText,
+                    onToggleVisibility = { showKeyText = !showKeyText },
+                    enabled = !isBusy && !isCoolingDown
+                )
+
+                EncryptionKeyInputField(
+                    label = "Confirm Personal Key",
+                    value = confirmKey,
+                    onValueChange = { confirmKey = it },
+                    placeholder = "Re-enter personal key",
+                    showText = showKeyText,
+                    onToggleVisibility = null,
+                    enabled = !isBusy && !isCoolingDown
+                )
+
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .alpha(if (isBusy || isCoolingDown) 0.5f else 1f)
+                        .background(colors.surface)
+                        .border(1.dp, colors.border)
+                        .clickable(enabled = !isBusy && !isCoolingDown) { handleApplyOrSavePersonalKey() }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = when {
+                            isLockingKey -> "Updating Envelope Key..."
+                            existingBackupIsAppManagedV3 -> "Lock Existing Backup Now"
+                            existingBackupLockedByUserKey -> "Update Key on Existing Backup"
+                            else -> "Save Personal Key"
+                        },
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = colors.text
+                    )
+                }
+            }
+
+            // 5. Streaming Restore (Auto-detects App-Managed vs Personal Key)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -849,34 +1121,75 @@ fun BackupRestoreScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Restore,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Restore",
-                        fontFamily = LikkhoFontFamilies.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = colors.text
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Restore,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Restore",
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = colors.text
+                        )
+                    }
+                    safInspect?.takeIf { it.exists }?.let { insp ->
+                        Text(
+                            text = if (insp.requiresCustomKey) "Personal Key Required" else "1-Tap App-Managed",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontSize = 10.sp,
+                            color = if (insp.requiresCustomKey) colors.accent else colors.emerald
+                        )
+                    }
                 }
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-                EncryptionKeyInputField(
-                    label = "Encryption Key",
-                    value = restorePassphrase,
-                    onValueChange = { restorePassphrase = it },
-                    placeholder = "Enter encryption key",
-                    showText = showKeyText,
-                    onToggleVisibility = { showKeyText = !showKeyText },
-                    enabled = !isBusy && !isCoolingDown
-                )
+                safInspect?.let { insp ->
+                    if (insp.exists) {
+                        val verLabel = when (insp.formatVersion) {
+                            3 -> "Hybrid v3"
+                            2 -> "Legacy v2"
+                            1 -> "Legacy v1"
+                            else -> "Legacy JSON"
+                        }
+                        val lockLabel = if (insp.requiresCustomKey) "Locked with Personal Key" else "App-Managed Protection"
+                        Text(
+                            text = "Detected: ${insp.fileName.ifBlank { vaultCfg.dbFilename }} · ${formatReadableSize(insp.fileSizeBytes)} · $verLabel · $lockLabel",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontSize = 11.sp,
+                            color = colors.muted
+                        )
+                    } else if (safTreeUri != null) {
+                        Text(
+                            text = "No backup file found yet in ${safFolderLabel.ifEmpty { "selected folder" }}.",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 11.sp,
+                            color = colors.muted
+                        )
+                    }
+                }
+
+                if (safInspect == null || !safInspect!!.exists || safInspect!!.requiresCustomKey) {
+                    EncryptionKeyInputField(
+                        label = "Encryption Key",
+                        value = restorePassphrase,
+                        onValueChange = { restorePassphrase = it },
+                        placeholder = "Enter encryption key to restore",
+                        showText = showKeyText,
+                        onToggleVisibility = { showKeyText = !showKeyText },
+                        enabled = !isBusy && !isCoolingDown
+                    )
+                }
 
                 if (isRestoring) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -888,7 +1201,7 @@ fun BackupRestoreScreen(
                                 .height(6.dp)
                         )
                         Text(
-                            text = "Decrypting streaming backup vault...",
+                            text = "Decrypting streaming vault backup...",
                             fontFamily = LikkhoFontFamilies.Mono,
                             fontSize = 11.sp,
                             color = colors.muted
@@ -918,7 +1231,8 @@ fun BackupRestoreScreen(
                         text = when {
                             isCoolingDown -> "Wait ${cooldownSec}s"
                             isRestoring -> "Restoring..."
-                            else -> "Restore"
+                            existingBackupIsAppManagedV3 -> "Restore Now (1-Tap)"
+                            else -> "Restore Backup"
                         },
                         fontFamily = LikkhoFontFamilies.Sans,
                         fontWeight = FontWeight.SemiBold,

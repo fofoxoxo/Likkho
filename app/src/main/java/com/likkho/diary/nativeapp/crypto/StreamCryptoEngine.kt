@@ -16,6 +16,8 @@ import com.likkho.diary.nativeapp.model.PersonalDocument
 import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.RecurringTracker
 import com.likkho.diary.nativeapp.model.SavedPasswordItem
+import com.likkho.diary.nativeapp.model.SecretMediaType
+import com.likkho.diary.nativeapp.model.SecretVaultMediaItem
 import com.likkho.diary.nativeapp.model.StandaloneReminder
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
 import com.likkho.diary.nativeapp.model.VaultConfig
@@ -24,7 +26,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.File
@@ -52,7 +53,18 @@ data class StreamBackupResult(
     val entryCount: Int,
     val failedMediaCount: Int,
     val failedMediaIds: List<String>,
-    val vaultPath: String
+    val vaultPath: String,
+    val usesCustomKey: Boolean = false,
+    val formatVersion: Int = 3
+)
+
+data class SafBackupInspectResult(
+    val exists: Boolean,
+    val formatVersion: Int = 0,
+    val requiresCustomKey: Boolean = false,
+    val hasAppSlot: Boolean = false,
+    val fileSizeBytes: Long = -1L,
+    val fileName: String = ""
 )
 
 private data class PendingMediaItem(
@@ -60,7 +72,10 @@ private data class PendingMediaItem(
     val isAudio: Boolean,
     val audioAttachment: CanvasAudioAttachment? = null,
     val isDocument: Boolean = false,
-    val docMimeType: String? = null
+    val docMimeType: String? = null,
+    val isSecretMedia: Boolean = false,
+    val isSecretThumb: Boolean = false,
+    val secretMimeType: String? = null
 )
 
 private data class MultiChunkTracker(
@@ -162,6 +177,143 @@ class StreamCryptoEngine(
         return deriveAesKey(passphrase, salt, 100_000, "SHA-256")
     }
 
+    /**
+     * App-Managed Hybrid Envelope wrapping key. Allows 1-tap encrypted backups
+     * that remain unreadable binary garbage outside Likkho, while supporting
+     * instant post-backup Personal Encryption Key slot re-wrapping.
+     */
+    private fun deriveAppEnvelopeAesKey(
+        salt: ByteArray,
+        vaultMode: VaultMode
+    ): SecretKey {
+        val cfg = VaultConfig.forMode(vaultMode)
+        val secretSeed = "${cfg.streamKdfContextPrefix}${APP_ENVELOPE_PEPPER}_${vaultMode.wireValue}"
+        return deriveAesKey(secretSeed, salt, APP_ENVELOPE_KDF_ITERATIONS, cfg.kdfDigestName)
+    }
+
+    private fun appSlotAad(vaultMode: VaultMode): ByteArray {
+        val cfg = VaultConfig.forMode(vaultMode)
+        return "LKSTRM03_APP_SLOT_V1|${cfg.streamKdfContextPrefix}".toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun userSlotAad(vaultMode: VaultMode): ByteArray {
+        val cfg = VaultConfig.forMode(vaultMode)
+        return "LKSTRM03_USER_SLOT_V1|${cfg.streamKdfContextPrefix}".toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun buildV3EnvelopeHeader(
+        vaultMode: VaultMode,
+        fmkBytes: ByteArray,
+        payloadBaseIv: ByteArray,
+        personalPassphrase: String
+    ): ByteArray {
+        val cfg = VaultConfig.forMode(vaultMode)
+        val trimmedKey = personalPassphrase.trim()
+        val usePersonalKey = trimmedKey.isNotEmpty()
+
+        val header = ByteArray(HEADER_V3_SIZE)
+        val buf = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        buf.put(MAGIC_V3) // 0..7
+        buf.putShort(3.toShort()) // 8..9
+
+        val slotFlags: Int = if (usePersonalKey) FLAG_USER_SLOT_ACTIVE else FLAG_APP_SLOT_ACTIVE
+        buf.put(slotFlags.toByte()) // 10
+        buf.put(if (vaultMode == VaultMode.DECOY) DOMAIN_ID_DECOY else DOMAIN_ID_PRIMARY) // 11
+
+        // Slot 1: App-Managed Slot (bytes 12..87)
+        val appSalt = ByteArray(16)
+        val appIv = ByteArray(12)
+        val appWrappedFmk = ByteArray(48)
+        if (!usePersonalKey) {
+            secureRandom.nextBytes(appSalt)
+            secureRandom.nextBytes(appIv)
+            val appWrapKey = deriveAppEnvelopeAesKey(appSalt, vaultMode)
+            val cipher = encryptGcmFrameData(appWrapKey, appIv, appSlotAad(vaultMode), fmkBytes)
+            System.arraycopy(cipher, 0, appWrappedFmk, 0, minOf(cipher.size, 48))
+        }
+        buf.put(appSalt) // 12..27
+        buf.put(appIv) // 28..39
+        buf.put(appWrappedFmk) // 40..87
+
+        // Slot 2: Personal Key Slot (bytes 88..169)
+        val userSalt = ByteArray(16)
+        val userIv = ByteArray(12)
+        val userWrappedFmk = ByteArray(48)
+        val userIterations = cfg.kdfIterations
+        val userHashId: Byte = if (cfg.kdfDigestName.equals("SHA-512", ignoreCase = true)) 2.toByte() else 1.toByte()
+        if (usePersonalKey) {
+            secureRandom.nextBytes(userSalt)
+            secureRandom.nextBytes(userIv)
+            val userWrapKey = deriveStreamAesKey(trimmedKey, userSalt, vaultMode, userIterations, cfg.kdfDigestName)
+            val cipher = encryptGcmFrameData(userWrapKey, userIv, userSlotAad(vaultMode), fmkBytes)
+            System.arraycopy(cipher, 0, userWrappedFmk, 0, minOf(cipher.size, 48))
+        }
+        buf.put(userSalt) // 88..103
+        buf.putInt(userIterations) // 104..107
+        buf.put(userHashId) // 108
+        buf.put(0.toByte()) // 109 reserved
+        buf.put(userIv) // 110..121
+        buf.put(userWrappedFmk) // 122..169
+
+        // Payload base IV (bytes 170..181)
+        buf.put(payloadBaseIv, 0, 12)
+        return header
+    }
+
+    private fun unwrapFmkFromV3Header(
+        header: ByteArray,
+        vaultMode: VaultMode,
+        passphrase: String
+    ): Pair<ByteArray, ByteArray> {
+        if (header.size < HEADER_V3_SIZE) {
+            throw IncompleteBackupException("Backup file header is truncated.")
+        }
+        val buf = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        buf.position(10)
+        val slotFlags = buf.get().toInt() and 0xFF
+        val domainId = buf.get()
+        val expectedDomain = if (vaultMode == VaultMode.DECOY) DOMAIN_ID_DECOY else DOMAIN_ID_PRIMARY
+        if (domainId != expectedDomain) {
+            throw InvalidEncryptionKeyException("This backup belongs to a different vault space.")
+        }
+
+        val appSalt = ByteArray(16).also { buf.get(it) }
+        val appIv = ByteArray(12).also { buf.get(it) }
+        val appWrapped = ByteArray(48).also { buf.get(it) }
+
+        val userSalt = ByteArray(16).also { buf.get(it) }
+        val userIterations = buf.int.let { if (it > 0) it else VaultConfig.forMode(vaultMode).kdfIterations }
+        val userHashId = buf.get().toInt() and 0xFF
+        buf.get() // reserved
+        val userIv = ByteArray(12).also { buf.get(it) }
+        val userWrapped = ByteArray(48).also { buf.get(it) }
+        val payloadBaseIv = ByteArray(12).also { buf.get(it) }
+
+        val hasAppSlot = (slotFlags and FLAG_APP_SLOT_ACTIVE) != 0
+        val hasUserSlot = (slotFlags and FLAG_USER_SLOT_ACTIVE) != 0
+        val trimmedKey = passphrase.trim()
+
+        if (hasUserSlot) {
+            if (trimmedKey.isNotEmpty()) {
+                val digestName = if (userHashId == 2) "SHA-512" else "SHA-256"
+                val userKey = deriveStreamAesKey(trimmedKey, userSalt, vaultMode, userIterations, digestName)
+                val fmk = decryptGcmFrameData(userKey, userIv, userSlotAad(vaultMode), userWrapped)
+                return fmk to payloadBaseIv
+            }
+            if (!hasAppSlot) {
+                throw InvalidEncryptionKeyException("Personal Encryption Key required to unlock this backup.")
+            }
+        }
+
+        if (hasAppSlot) {
+            val appKey = deriveAppEnvelopeAesKey(appSalt, vaultMode)
+            val fmk = decryptGcmFrameData(appKey, appIv, appSlotAad(vaultMode), appWrapped)
+            return fmk to payloadBaseIv
+        }
+
+        throw IncompleteBackupException("Backup header contains no valid key slot.")
+    }
+
     // ==================== IV, AAD & Frame Helpers ====================
 
     private fun deriveChunkIv(baseIv: ByteArray, counter: Int): ByteArray {
@@ -255,7 +407,7 @@ class StreamCryptoEngine(
 
     fun backupVaultToSafTree(
         bundle: VaultBackupBundle,
-        passphrase: String,
+        passphrase: String = "",
         vaultMode: VaultMode,
         treeUri: Uri? = repository.getSafTreeUri(vaultMode),
         onProgress: ((currentItem: Int, totalItems: Int, bytesWritten: Long) -> Unit)? = null
@@ -322,7 +474,12 @@ class StreamCryptoEngine(
             if (bakUri != null) {
                 runCatching { DocumentsContract.deleteDocument(resolver, bakUri!!) }
             }
-            val keyHintHash = NativeVaultRepository.hashPassphrase(passphrase.trim(), vaultMode)
+            val trimmedPassphrase = passphrase.trim()
+            val keyHintHash = if (trimmedPassphrase.isNotEmpty()) {
+                NativeVaultRepository.hashPassphrase(trimmedPassphrase, vaultMode)
+            } else {
+                null
+            }
             repository.saveBackupMetadata(
                 vaultMode,
                 EncryptedVaultMetadata(
@@ -333,10 +490,11 @@ class StreamCryptoEngine(
                     sizeBytes = streamResult.totalBytes,
                     keyHintHash = keyHintHash,
                     failedMediaCount = streamResult.failedMediaCount,
-                    failedMediaIds = streamResult.failedMediaIds
+                    failedMediaIds = streamResult.failedMediaIds,
+                    usesCustomKey = trimmedPassphrase.isNotEmpty(),
+                    formatVersion = 3
                 )
             )
-            // Keep unused variable lint clean on finalUri
             finalUri.toString()
             return streamResult
         } catch (swapErr: Throwable) {
@@ -348,9 +506,115 @@ class StreamCryptoEngine(
         }
     }
 
+    /**
+     * Re-wraps the 256-byte LKSTRM03 envelope header to lock an existing App-Managed backup
+     * with a Personal Encryption Key (or rotate an existing Personal Key) without rewriting gigabytes of media.
+     */
+    fun applyPersonalKeyToExistingBackup(
+        vaultMode: VaultMode,
+        newPassphrase: String,
+        currentPassphrase: String = "",
+        treeUri: Uri? = repository.getSafTreeUri(vaultMode)
+    ): EncryptedVaultMetadata {
+        val cleanNew = newPassphrase.trim()
+        require(cleanNew.length >= 4) { "Personal Encryption Key must be at least 4 characters." }
+        require(treeUri != null) { "Backup folder is not selected." }
+
+        val resolver = appContext.contentResolver
+        val fileUri = resolveSafBackupFileUri(resolver, treeUri, vaultMode)
+            ?: throw IncompleteBackupException("No backup file found to lock.")
+
+        val oldHeader = ByteArray(HEADER_V3_SIZE)
+        resolver.openInputStream(fileUri)?.use { inp ->
+            val read = readExactUpTo(inp, oldHeader)
+            if (read < HEADER_V3_SIZE || !isV3Magic(oldHeader, read)) {
+                throw IncompleteBackupException(
+                    "This backup uses a legacy format. Tap Backup Now once to upgrade to Hybrid Encryption."
+                )
+            }
+        } ?: throw IOException("Unable to open backup file.")
+
+        val (fmkBytes, payloadBaseIv) = unwrapFmkFromV3Header(oldHeader, vaultMode, currentPassphrase)
+        val newHeader = try {
+            buildV3EnvelopeHeader(vaultMode, fmkBytes, payloadBaseIv, cleanNew)
+        } finally {
+            Arrays.fill(fmkBytes, 0.toByte())
+        }
+
+        // Fast path: 256-byte in-place header overwrite
+        val wroteInPlace = runCatching {
+            resolver.openFileDescriptor(fileUri, "rw")?.use { pfd ->
+                FileOutputStream(pfd.fileDescriptor).channel.use { ch ->
+                    ch.position(0L)
+                    val bb = ByteBuffer.wrap(newHeader)
+                    while (bb.hasRemaining()) {
+                        ch.write(bb)
+                    }
+                    ch.force(true)
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+
+        if (!wroteInPlace) {
+            // Safe fallback for SAF providers without random-access "rw": copy payload bytes untouched
+            val cfg = VaultConfig.forMode(vaultMode)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val backupDirDocId = getOrCreateChildDirectory(resolver, treeUri, rootDocId, cfg.safFolderName)
+            val tmpName = "${cfg.dbFilename}.rekey.tmp"
+            findChildDocumentId(resolver, treeUri, backupDirDocId, tmpName)?.let { oldId ->
+                runCatching {
+                    DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, oldId))
+                }
+            }
+            val backupDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, backupDirDocId)
+            val tmpUri = DocumentsContract.createDocument(resolver, backupDirUri, "application/octet-stream", tmpName)
+                ?: throw IOException("Unable to create temporary re-key file.")
+            try {
+                resolver.openInputStream(fileUri)?.use { rawIn ->
+                    val skipBuf = ByteArray(HEADER_V3_SIZE)
+                    val skipped = readExactUpTo(rawIn, skipBuf)
+                    if (skipped < HEADER_V3_SIZE) throw IncompleteBackupException("Truncated backup header.")
+                    val rawOut = resolver.openOutputStream(tmpUri, "wt")
+                        ?: throw IOException("Unable to open temporary output.")
+                    BufferedOutputStream(rawOut, IO_BUFFER_SIZE).use { bout ->
+                        bout.write(newHeader)
+                        val buf = ByteArray(IO_BUFFER_SIZE)
+                        while (true) {
+                            val r = rawIn.read(buf)
+                            if (r == -1) break
+                            bout.write(buf, 0, r)
+                        }
+                        bout.flush()
+                    }
+                } ?: throw IOException("Unable to read source backup.")
+
+                runCatching { DocumentsContract.deleteDocument(resolver, fileUri) }
+                DocumentsContract.renameDocument(resolver, tmpUri, cfg.dbFilename)
+                    ?: throw IOException("Failed to finalize re-keyed backup.")
+            } catch (err: Throwable) {
+                runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
+                throw err
+            }
+        }
+
+        val keyHash = repository.setEncryptionKeyPassphrase(vaultMode, cleanNew)
+        val existingMeta = repository.loadBackupMetadata(vaultMode)
+        val fileSize = queryUriSize(resolver, fileUri).takeIf { it > 0L } ?: existingMeta.sizeBytes
+        val updatedMeta = existingMeta.copy(
+            exists = true,
+            sizeBytes = fileSize,
+            keyHintHash = keyHash,
+            usesCustomKey = true,
+            formatVersion = 3
+        )
+        repository.saveBackupMetadata(vaultMode, updatedMeta)
+        return updatedMeta
+    }
+
     fun backupVaultToOutputStream(
         bundle: VaultBackupBundle,
-        passphrase: String,
+        passphrase: String = "",
         vaultMode: VaultMode,
         outputStream: OutputStream,
         vaultPath: String = "SAF/${VaultConfig.forMode(vaultMode).safFolderName}/${VaultConfig.forMode(vaultMode).dbFilename}",
@@ -358,183 +622,232 @@ class StreamCryptoEngine(
     ): StreamBackupResult {
         val cfg = VaultConfig.forMode(vaultMode)
         val trimmedKey = passphrase.trim()
-        val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
-        val baseIv = ByteArray(12).also { secureRandom.nextBytes(it) }
-        val aesKey = deriveStreamAesKey(trimmedKey, salt, vaultMode)
+        val fmkBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
+        val payloadBaseIv = ByteArray(12).also { secureRandom.nextBytes(it) }
+        val aesKey = SecretKeySpec(fmkBytes, "AES")
 
         var totalBytesWritten = 0L
         var chunkCounter = 0
         val failedMediaIds = ArrayList<String>()
 
-        // 1. Write 44-byte LKSTRM02 header
-        val header = ByteBuffer.allocate(44).order(ByteOrder.BIG_ENDIAN)
-        header.put(MAGIC_V2) // 0..7
-        header.putShort(2.toShort()) // 8..9 version = 2
-        header.put(salt) // 10..25
-        header.putInt(cfg.kdfIterations) // 26..29
-        header.put(if (cfg.kdfDigestName.equals("SHA-512", ignoreCase = true)) 2.toByte() else 1.toByte()) // 30
-        header.put(0.toByte()) // 31 reserved
-        header.put(baseIv) // 32..43
-        val headerBytes = header.array()
-        outputStream.write(headerBytes)
-        totalBytesWritten += headerBytes.size
+        try {
+            // 1. Write 256-byte LKSTRM03 Hybrid Envelope header
+            val headerBytes = buildV3EnvelopeHeader(vaultMode, fmkBytes, payloadBaseIv, trimmedKey)
+            outputStream.write(headerBytes)
+            totalBytesWritten += headerBytes.size
 
-        // 2. Write Manifest Record (0x01)
-        val effectiveSavedPasswords = bundle.savedPasswords.ifEmpty { repository.loadSavedPasswords(vaultMode) }
-        val effectiveQuickNotes = bundle.quickNotes.ifEmpty { repository.loadQuickNotes(vaultMode) }
-        val effectiveTrackers = bundle.trackers.ifEmpty { repository.loadTrackers(vaultMode) }
-        val effectiveReminders = bundle.reminders.ifEmpty { repository.loadReminders(vaultMode) }
-        val effectiveDocuments = bundle.documents.ifEmpty { repository.loadDocuments(vaultMode) }
-        val manifestObj = JSONObject().apply {
-            put("magic", "WIKILOG_STREAM_V1")
-            put("dbTarget", cfg.dbFilename)
-            put("exportedAt", System.currentTimeMillis())
-            put("logs", JSONArray().apply { bundle.logs.forEach { put(it.toJson()) } })
-            put("customFonts", JSONArray().apply { bundle.customFonts.forEach { put(it.toJson()) } })
-            put("micSettings", bundle.micSettings.toJson())
-            put("savedPasswords", JSONArray().apply { effectiveSavedPasswords.forEach { put(it.toJson()) } })
-            put("quickNotes", JSONArray().apply { effectiveQuickNotes.forEach { put(it.toJson()) } })
-            put("trackers", JSONArray().apply { effectiveTrackers.forEach { put(it.toJson()) } })
-            put("reminders", JSONArray().apply { effectiveReminders.forEach { put(it.toJson()) } })
-            put("documents", JSONArray().apply { effectiveDocuments.forEach { put(it.toJson()) } })
-        }
-        val manifestPlainBytes = manifestObj.toString().toByteArray(StandardCharsets.UTF_8)
-        val manifestId = "manifest"
-        val manifestIv = deriveChunkIv(baseIv, chunkCounter++)
-        val manifestAad = buildChunkAad(RECORD_TYPE_MANIFEST, 0, 1, manifestId.toByteArray(StandardCharsets.UTF_8))
-        val encryptedManifest = encryptGcmFrameData(aesKey, manifestIv, manifestAad, manifestPlainBytes)
-        totalBytesWritten += writeRecordFrame(
-            out = outputStream,
-            recordType = RECORD_TYPE_MANIFEST,
-            id = manifestId,
-            chunkIndex = 0,
-            totalChunks = 1,
-            mimeType = "application/json",
-            iv = manifestIv,
-            cipherData = encryptedManifest
-        )
-
-        // 3. Collect unique media & personal document references
-        val mediaQueue = ArrayList<PendingMediaItem>()
-        val seenIds = HashSet<String>()
-        for (log in bundle.logs) {
-            val imageRefs = buildList {
-                log.pfpDataUrl?.let { add(it) }
-                log.canvasBgDataUrl?.let { add(it) }
-                log.canvasImages.forEach { add(it.dataUrl) }
+            // 2. Collect Selective Scope per Vault Mode
+            val effectiveSavedPasswords = bundle.savedPasswords.ifEmpty { repository.loadSavedPasswords(vaultMode) }
+            val effectiveQuickNotes = bundle.quickNotes.ifEmpty { repository.loadQuickNotes(vaultMode) }
+            val effectiveTrackers = bundle.trackers.ifEmpty { repository.loadTrackers(vaultMode) }
+            val rawReminders = bundle.reminders.ifEmpty { repository.loadReminders(vaultMode) }
+            // Main Space backs up habit-linked reminders only (transient standalone alarms & To-Dos stay local)
+            val effectiveReminders = if (vaultMode == VaultMode.PRIMARY) {
+                rawReminders.filter { !it.linkedTrackerId.isNullOrBlank() }
+            } else {
+                rawReminders
             }
-            for (rawRef in imageRefs) {
-                val clean = repository.normalizeMediaId(rawRef)
-                if (
-                    clean.isNotEmpty() &&
-                    !clean.startsWith("data:") &&
-                    !clean.startsWith("blob:") &&
-                    !clean.startsWith("http") &&
-                    seenIds.add(clean)
-                ) {
-                    mediaQueue.add(PendingMediaItem(id = clean, isAudio = false))
+            val effectiveDocuments = bundle.documents.ifEmpty { repository.loadDocuments(vaultMode) }
+            val effectiveSecretMedia = if (vaultMode == VaultMode.DECOY) {
+                bundle.secretMediaItems.ifEmpty { repository.loadSecretMediaItems(vaultMode) }
+            } else {
+                emptyList()
+            }
+
+            val manifestObj = JSONObject().apply {
+                put("magic", "WIKILOG_STREAM_V1")
+                put("dbTarget", cfg.dbFilename)
+                put("exportedAt", System.currentTimeMillis())
+                put("logs", JSONArray().apply { bundle.logs.forEach { put(it.toJson()) } })
+                put("customFonts", JSONArray().apply { bundle.customFonts.forEach { put(it.toJson()) } })
+                put("micSettings", bundle.micSettings.toJson())
+                put("savedPasswords", JSONArray().apply { effectiveSavedPasswords.forEach { put(it.toJson()) } })
+                put("quickNotes", JSONArray().apply { effectiveQuickNotes.forEach { put(it.toJson()) } })
+                put("trackers", JSONArray().apply { effectiveTrackers.forEach { put(it.toJson()) } })
+                put("reminders", JSONArray().apply { effectiveReminders.forEach { put(it.toJson()) } })
+                put("documents", JSONArray().apply { effectiveDocuments.forEach { put(it.toJson()) } })
+                put("secretMediaItems", JSONArray().apply { effectiveSecretMedia.forEach { put(it.toJson()) } })
+            }
+            val manifestPlainBytes = manifestObj.toString().toByteArray(StandardCharsets.UTF_8)
+            val manifestId = "manifest"
+            val manifestIv = deriveChunkIv(payloadBaseIv, chunkCounter++)
+            val manifestAad = buildChunkAad(RECORD_TYPE_MANIFEST, 0, 1, manifestId.toByteArray(StandardCharsets.UTF_8))
+            val encryptedManifest = encryptGcmFrameData(aesKey, manifestIv, manifestAad, manifestPlainBytes)
+            totalBytesWritten += writeRecordFrame(
+                out = outputStream,
+                recordType = RECORD_TYPE_MANIFEST,
+                id = manifestId,
+                chunkIndex = 0,
+                totalChunks = 1,
+                mimeType = "application/json",
+                iv = manifestIv,
+                cipherData = encryptedManifest
+            )
+
+            // 3. Collect unique media, personal documents & Second Space multimedia vault items
+            val mediaQueue = ArrayList<PendingMediaItem>()
+            val seenIds = HashSet<String>()
+            for (log in bundle.logs) {
+                val imageRefs = buildList {
+                    log.pfpDataUrl?.let { add(it) }
+                    log.canvasBgDataUrl?.let { add(it) }
+                    log.canvasImages.forEach { add(it.dataUrl) }
                 }
-            }
-            for (att in log.audioAttachments) {
-                if (att.id.isNotBlank() && seenIds.add(att.id)) {
-                    mediaQueue.add(PendingMediaItem(id = att.id, isAudio = true, audioAttachment = att))
-                }
-            }
-        }
-        for (doc in effectiveDocuments) {
-            val fileId = doc.fileId?.trim().orEmpty()
-            if (fileId.isNotEmpty() && seenIds.add(fileId)) {
-                mediaQueue.add(
-                    PendingMediaItem(
-                        id = fileId,
-                        isAudio = false,
-                        isDocument = true,
-                        docMimeType = doc.mimeType
-                    )
-                )
-            }
-        }
-
-        // 4. Stream each media file chunk-by-chunk (1.5 MB slices)
-        val readBuf = ByteArray(DEFAULT_CHUNK_SIZE)
-        mediaQueue.forEachIndexed { idx, item ->
-            onProgress?.invoke(idx + 1, mediaQueue.size, totalBytesWritten)
-            try {
-                val resolved = openMediaInputAndSize(item)
-                if (resolved == null || resolved.second <= 0L) {
-                    failedMediaIds.add(item.id)
-                    resolved?.first?.close()
-                    return@forEachIndexed
-                }
-                val (inputStream, fileSizeBytes) = resolved
-                val mimeType = resolveMimeTypeForMedia(item)
-                val totalChunks = maxOf(1, ((fileSizeBytes + DEFAULT_CHUNK_SIZE - 1L) / DEFAULT_CHUNK_SIZE).toInt())
-                val idBytes = item.id.toByteArray(StandardCharsets.UTF_8)
-
-                inputStream.use { stream ->
-                    for (cIdx in 0 until totalChunks) {
-                        val bytesRead = readExactUpTo(stream, readBuf)
-                        if (bytesRead <= 0) {
-                            throw IOException("Unexpected EOF while reading media ${item.id} at chunk $cIdx")
-                        }
-                        val chunkIv = deriveChunkIv(baseIv, chunkCounter++)
-                        val aad = buildChunkAad(RECORD_TYPE_MEDIA_CHUNK, cIdx, totalChunks, idBytes)
-                        val encryptedChunk = encryptGcmFrameData(aesKey, chunkIv, aad, readBuf, bytesRead)
-                        totalBytesWritten += writeRecordFrame(
-                            out = outputStream,
-                            recordType = RECORD_TYPE_MEDIA_CHUNK,
-                            id = item.id,
-                            chunkIndex = cIdx,
-                            totalChunks = totalChunks,
-                            mimeType = mimeType,
-                            iv = chunkIv,
-                            cipherData = encryptedChunk
-                        )
+                for (rawRef in imageRefs) {
+                    val clean = repository.normalizeMediaId(rawRef)
+                    if (
+                        clean.isNotEmpty() &&
+                        !clean.startsWith("data:") &&
+                        !clean.startsWith("blob:") &&
+                        !clean.startsWith("http") &&
+                        seenIds.add(clean)
+                    ) {
+                        mediaQueue.add(PendingMediaItem(id = clean, isAudio = false))
                     }
                 }
-            } catch (err: Exception) {
-                if (item.id !in failedMediaIds) {
-                    failedMediaIds.add(item.id)
+                for (att in log.audioAttachments) {
+                    if (att.id.isNotBlank() && seenIds.add(att.id)) {
+                        mediaQueue.add(PendingMediaItem(id = att.id, isAudio = true, audioAttachment = att))
+                    }
                 }
             }
-        }
+            for (doc in effectiveDocuments) {
+                val fileId = doc.fileId?.trim().orEmpty()
+                if (fileId.isNotEmpty() && seenIds.add(fileId)) {
+                    mediaQueue.add(
+                        PendingMediaItem(
+                            id = fileId,
+                            isAudio = false,
+                            isDocument = true,
+                            docMimeType = doc.mimeType
+                        )
+                    )
+                }
+            }
+            for (secItem in effectiveSecretMedia) {
+                if (secItem.mediaType == SecretMediaType.TEXT) continue
+                val secFileId = secItem.fileId?.trim().orEmpty()
+                if (secFileId.isNotEmpty() && seenIds.add(secFileId)) {
+                    mediaQueue.add(
+                        PendingMediaItem(
+                            id = secFileId,
+                            isAudio = secItem.mediaType == SecretMediaType.AUDIO,
+                            isSecretMedia = true,
+                            isSecretThumb = false,
+                            secretMimeType = secItem.mimeType
+                        )
+                    )
+                }
+                val thumbId = secItem.thumbnailFileId?.trim().orEmpty()
+                if (thumbId.isNotEmpty() && seenIds.add(thumbId)) {
+                    mediaQueue.add(
+                        PendingMediaItem(
+                            id = thumbId,
+                            isAudio = false,
+                            isSecretMedia = true,
+                            isSecretThumb = true,
+                            secretMimeType = "image/jpeg"
+                        )
+                    )
+                }
+            }
 
-        // 5. Write EOF Record (0xFF)
-        val eofId = "eof"
-        val eofIv = deriveChunkIv(baseIv, chunkCounter++)
-        val eofAad = buildChunkAad(RECORD_TYPE_EOF, 0, 1, eofId.toByteArray(StandardCharsets.UTF_8))
-        val encryptedEof = encryptGcmFrameData(aesKey, eofIv, eofAad, "EOF".toByteArray(StandardCharsets.UTF_8))
-        totalBytesWritten += writeRecordFrame(
-            out = outputStream,
-            recordType = RECORD_TYPE_EOF,
-            id = eofId,
-            chunkIndex = 0,
-            totalChunks = 1,
-            mimeType = "text/plain",
-            iv = eofIv,
-            cipherData = encryptedEof
-        )
+            // 4. Stream each media file chunk-by-chunk (1.5 MB slices)
+            val readBuf = ByteArray(DEFAULT_CHUNK_SIZE)
+            mediaQueue.forEachIndexed { idx, item ->
+                onProgress?.invoke(idx + 1, mediaQueue.size, totalBytesWritten)
+                try {
+                    val resolved = openMediaInputAndSize(item, vaultMode)
+                    if (resolved == null || resolved.second <= 0L) {
+                        failedMediaIds.add(item.id)
+                        resolved?.first?.close()
+                        return@forEachIndexed
+                    }
+                    val (inputStream, fileSizeBytes) = resolved
+                    val mimeType = resolveMimeTypeForMedia(item)
+                    val totalChunks = maxOf(1, ((fileSizeBytes + DEFAULT_CHUNK_SIZE - 1L) / DEFAULT_CHUNK_SIZE).toInt())
+                    val idBytes = item.id.toByteArray(StandardCharsets.UTF_8)
 
-        outputStream.flush()
-        val computedEntryCount = if (bundle.logs.isNotEmpty()) {
-            bundle.logs.size
-        } else {
-            effectiveTrackers.size +
-                effectiveReminders.size +
-                effectiveDocuments.size +
-                effectiveQuickNotes.size +
-                effectiveSavedPasswords.size
+                    inputStream.use { stream ->
+                        for (cIdx in 0 until totalChunks) {
+                            val bytesRead = readExactUpTo(stream, readBuf)
+                            if (bytesRead <= 0) {
+                                throw IOException("Unexpected EOF while reading media ${item.id} at chunk $cIdx")
+                            }
+                            val chunkIv = deriveChunkIv(payloadBaseIv, chunkCounter++)
+                            val aad = buildChunkAad(RECORD_TYPE_MEDIA_CHUNK, cIdx, totalChunks, idBytes)
+                            val encryptedChunk = encryptGcmFrameData(aesKey, chunkIv, aad, readBuf, bytesRead)
+                            totalBytesWritten += writeRecordFrame(
+                                out = outputStream,
+                                recordType = RECORD_TYPE_MEDIA_CHUNK,
+                                id = item.id,
+                                chunkIndex = cIdx,
+                                totalChunks = totalChunks,
+                                mimeType = mimeType,
+                                iv = chunkIv,
+                                cipherData = encryptedChunk
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (item.id !in failedMediaIds) {
+                        failedMediaIds.add(item.id)
+                    }
+                }
+            }
+
+            // 5. Write EOF Record (0xFF)
+            val eofId = "eof"
+            val eofIv = deriveChunkIv(payloadBaseIv, chunkCounter++)
+            val eofAad = buildChunkAad(RECORD_TYPE_EOF, 0, 1, eofId.toByteArray(StandardCharsets.UTF_8))
+            val encryptedEof = encryptGcmFrameData(aesKey, eofIv, eofAad, "EOF".toByteArray(StandardCharsets.UTF_8))
+            totalBytesWritten += writeRecordFrame(
+                out = outputStream,
+                recordType = RECORD_TYPE_EOF,
+                id = eofId,
+                chunkIndex = 0,
+                totalChunks = 1,
+                mimeType = "text/plain",
+                iv = eofIv,
+                cipherData = encryptedEof
+            )
+
+            outputStream.flush()
+            val computedEntryCount = if (vaultMode == VaultMode.DECOY) {
+                bundle.logs.size + effectiveSecretMedia.size
+            } else {
+                effectiveTrackers.size +
+                    effectiveReminders.size +
+                    effectiveDocuments.size +
+                    effectiveQuickNotes.size +
+                    effectiveSavedPasswords.size
+            }
+            return StreamBackupResult(
+                totalBytes = totalBytesWritten,
+                entryCount = computedEntryCount,
+                failedMediaCount = failedMediaIds.size,
+                failedMediaIds = failedMediaIds,
+                vaultPath = vaultPath,
+                usesCustomKey = trimmedKey.isNotEmpty(),
+                formatVersion = 3
+            )
+        } finally {
+            Arrays.fill(fmkBytes, 0.toByte())
         }
-        return StreamBackupResult(
-            totalBytes = totalBytesWritten,
-            entryCount = computedEntryCount,
-            failedMediaCount = failedMediaIds.size,
-            failedMediaIds = failedMediaIds,
-            vaultPath = vaultPath
-        )
     }
 
-    private fun openMediaInputAndSize(item: PendingMediaItem): Pair<InputStream, Long>? {
+    private fun openMediaInputAndSize(item: PendingMediaItem, vaultMode: VaultMode): Pair<InputStream, Long>? {
+        if (item.isSecretMedia) {
+            val secFile = if (item.isSecretThumb) {
+                repository.resolveSecretMediaThumbFile(vaultMode, item.id)
+            } else {
+                repository.resolveSecretMediaFile(vaultMode, item.id)
+            }
+            if (secFile != null && secFile.exists() && secFile.length() > 0L) {
+                return BufferedInputStream(FileInputStream(secFile), IO_BUFFER_SIZE) to secFile.length()
+            }
+            return null
+        }
         if (item.isDocument) {
             val docFile = repository.resolveExistingDocumentFile(item.id)
             if (docFile != null && docFile.exists() && docFile.length() > 0L) {
@@ -583,6 +896,10 @@ class StreamCryptoEngine(
     }
 
     private fun resolveMimeTypeForMedia(item: PendingMediaItem): String {
+        if (item.isSecretMedia) {
+            return item.secretMimeType?.trim().takeIf { !it.isNullOrEmpty() }
+                ?: if (item.isSecretThumb) "image/jpeg" else "application/octet-stream"
+        }
         if (item.isDocument) {
             val explicit = item.docMimeType?.trim().orEmpty()
             if (explicit.isNotEmpty()) return explicit
@@ -629,7 +946,7 @@ class StreamCryptoEngine(
     // ==================== Streaming Restore (LKSTRM02 / LKSTRM01 / Legacy JSON) ====================
 
     fun restoreFromSafTree(
-        passphrase: String,
+        passphrase: String = "",
         vaultMode: VaultMode,
         treeUri: Uri? = repository.getSafTreeUri(vaultMode),
         writeMediaToDisk: Boolean = true,
@@ -653,7 +970,7 @@ class StreamCryptoEngine(
 
     fun restoreFromUri(
         uri: Uri,
-        passphrase: String,
+        passphrase: String = "",
         vaultMode: VaultMode,
         writeMediaToDisk: Boolean = true,
         targetImageDir: File = repository.mediaImagesDir,
@@ -677,7 +994,7 @@ class StreamCryptoEngine(
 
     fun restoreFromInputStream(
         inputStream: InputStream,
-        passphrase: String,
+        passphrase: String = "",
         vaultMode: VaultMode,
         writeMediaToDisk: Boolean = true,
         targetImageDir: File = repository.mediaImagesDir,
@@ -685,7 +1002,7 @@ class StreamCryptoEngine(
         targetDocsDir: File = repository.mediaDocsDir
     ): VaultBackupBundle {
         val buffered = BufferedInputStream(inputStream, IO_BUFFER_SIZE)
-        val pushback = PushbackInputStream(buffered, 64)
+        val pushback = PushbackInputStream(buffered, HEADER_V3_SIZE + 16)
 
         val probe = ByteArray(44)
         val probeLen = readExactUpTo(pushback, probe)
@@ -707,6 +1024,9 @@ class StreamCryptoEngine(
         }
 
         // Legacy single-envelope JSON format (`WIKILOG_VAULT_V1`)
+        if (passphrase.trim().isEmpty()) {
+            throw InvalidEncryptionKeyException("Personal Encryption Key required for legacy backup.")
+        }
         val allBytes = pushback.readBytes()
         val rawJson = String(allBytes, StandardCharsets.UTF_8)
         return decryptLegacyEnvelopeBundle(
@@ -736,34 +1056,56 @@ class StreamCryptoEngine(
             throw IncompleteBackupException("Backup file adhoori hai: truncated stream header.")
         }
 
-        val version = ((first42[8].toInt() and 0xFF) shl 8) or (first42[9].toInt() and 0xFF)
-        val isV1 = version == 1 || first42[7] == 0x31.toByte()
-
-        val salt = first42.copyOfRange(10, 26)
-        val iterationsRaw = ByteBuffer.wrap(first42, 26, 4).order(ByteOrder.BIG_ENDIAN).int
-        val iterations = if (iterationsRaw > 0) iterationsRaw else 100_000
-        val digestName: String
-
-        if (isV1) {
-            digestName = "SHA-256"
-        } else {
-            val extra2 = ByteArray(2)
+        val aesKey: SecretKey
+        if (isV3Magic(first42, 42)) {
+            val restOfHeader = ByteArray(HEADER_V3_SIZE - 42)
             try {
-                dataIn.readFully(extra2)
+                dataIn.readFully(restOfHeader)
             } catch (_: EOFException) {
-                throw IncompleteBackupException("Backup file adhoori hai: truncated v2 header.")
+                throw IncompleteBackupException("Backup file adhoori hai: truncated LKSTRM03 header.")
             }
-            val hashId = first42[30].toInt() and 0xFF
-            digestName = if (hashId == 2) "SHA-512" else "SHA-256"
-        }
+            val fullHeader = ByteArray(HEADER_V3_SIZE)
+            System.arraycopy(first42, 0, fullHeader, 0, 42)
+            System.arraycopy(restOfHeader, 0, fullHeader, 42, restOfHeader.size)
+            val (fmkBytes, _) = unwrapFmkFromV3Header(fullHeader, vaultMode, passphrase)
+            aesKey = try {
+                SecretKeySpec(fmkBytes, "AES")
+            } finally {
+                Arrays.fill(fmkBytes, 0.toByte())
+            }
+        } else {
+            if (passphrase.isBlank()) {
+                throw InvalidEncryptionKeyException("Encryption Key required to unlock this backup.")
+            }
+            val version = ((first42[8].toInt() and 0xFF) shl 8) or (first42[9].toInt() and 0xFF)
+            val isV1 = version == 1 || first42[7] == 0x31.toByte()
 
-        val aesKey = deriveStreamAesKey(
-            passphrase = passphrase,
-            salt = salt,
-            vaultMode = vaultMode,
-            customIterations = iterations,
-            customDigestName = digestName
-        )
+            val salt = first42.copyOfRange(10, 26)
+            val iterationsRaw = ByteBuffer.wrap(first42, 26, 4).order(ByteOrder.BIG_ENDIAN).int
+            val iterations = if (iterationsRaw > 0) iterationsRaw else 100_000
+            val digestName: String
+
+            if (isV1) {
+                digestName = "SHA-256"
+            } else {
+                val extra2 = ByteArray(2)
+                try {
+                    dataIn.readFully(extra2)
+                } catch (_: EOFException) {
+                    throw IncompleteBackupException("Backup file adhoori hai: truncated v2 header.")
+                }
+                val hashId = first42[30].toInt() and 0xFF
+                digestName = if (hashId == 2) "SHA-512" else "SHA-256"
+            }
+
+            aesKey = deriveStreamAesKey(
+                passphrase = passphrase,
+                salt = salt,
+                vaultMode = vaultMode,
+                customIterations = iterations,
+                customDigestName = digestName
+            )
+        }
 
         val tempDir = File(appContext.cacheDir, "likkho_restore_tmp_${System.nanoTime()}").apply {
             if (!exists()) mkdirs()
@@ -817,9 +1159,13 @@ class StreamCryptoEngine(
                         if (writeMediaToDisk) {
                             val safeId = repository.sanitizeFileId(id)
                             val isDoc = safeId.startsWith(NativeVaultRepository.DOCUMENT_ID_PREFIX)
-                            val isAudio = !isDoc && mimeType.startsWith("audio/")
+                            val isSecret = safeId.startsWith(NativeVaultRepository.SECRET_MEDIA_ID_PREFIX)
+                            val isSecretThumb = isSecret && safeId.endsWith("_thumb.jpg")
+                            val isAudio = !isDoc && !isSecret && mimeType.startsWith("audio/")
                             val destDir = when {
                                 isDoc -> targetDocsDir
+                                isSecretThumb -> repository.secretVaultThumbDir(vaultMode)
+                                isSecret -> repository.secretVaultMediaDir(vaultMode)
                                 isAudio -> targetAudioDir
                                 else -> targetImageDir
                             }
@@ -856,7 +1202,7 @@ class StreamCryptoEngine(
                                     assembleChunksOnDisk(tempDir, safeId, totalChunks, finalFile)
                                     deleteTempChunks(tempDir, safeId, totalChunks)
                                     multiChunkTrackers.remove(id)
-                                    if (!isDoc && tracker.mimeType.startsWith("audio/")) {
+                                    if (isAudio) {
                                         savedAudioIds.add(id)
                                     }
                                 }
@@ -889,6 +1235,7 @@ class StreamCryptoEngine(
             val trackers = parseTrackers(manifest.optJSONArray("trackers"))
             val reminders = parseReminders(manifest.optJSONArray("reminders"))
             val documents = parseDocuments(manifest.optJSONArray("documents"))
+            val secretMediaItems = parseSecretMediaItems(manifest.optJSONArray("secretMediaItems"))
 
             return VaultBackupBundle(
                 logs = logs,
@@ -900,9 +1247,10 @@ class StreamCryptoEngine(
                 reminders = reminders,
                 documents = documents,
                 skippedMediaCount = skippedMediaIds.size,
-                skippedMediaIds = skippedMediaIds
+                skippedMediaIds = skippedMediaIds,
+                secretMediaItems = secretMediaItems
             )
-        } catch (eofErr: EOFException) {
+        } catch (_: EOFException) {
             throw IncompleteBackupException("Backup file adhoori hai: corrupted or truncated stream frame.")
         } finally {
             tempDir.deleteRecursively()
@@ -1094,6 +1442,15 @@ class StreamCryptoEngine(
         }
     }
 
+    private fun parseSecretMediaItems(arr: JSONArray?): List<SecretVaultMediaItem> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(SecretVaultMediaItem.fromJson(it)) }
+            }
+        }
+    }
+
     // ==================== SAF Document Helpers ====================
 
     fun hasSafBackupFile(vaultMode: VaultMode, treeUri: Uri? = repository.getSafTreeUri(vaultMode)): Boolean {
@@ -1105,6 +1462,65 @@ class StreamCryptoEngine(
         treeUri ?: return -1L
         val fileUri = resolveSafBackupFileUri(appContext.contentResolver, treeUri, vaultMode) ?: return -1L
         return queryUriSize(appContext.contentResolver, fileUri)
+    }
+
+    fun inspectSafBackup(
+        vaultMode: VaultMode,
+        treeUri: Uri? = repository.getSafTreeUri(vaultMode)
+    ): SafBackupInspectResult {
+        treeUri ?: return SafBackupInspectResult(exists = false)
+        val resolver = appContext.contentResolver
+        val fileUri = resolveSafBackupFileUri(resolver, treeUri, vaultMode)
+            ?: return SafBackupInspectResult(exists = false)
+        val size = queryUriSize(resolver, fileUri)
+        val name = queryDisplayName(resolver, fileUri).orEmpty()
+        val probe = ByteArray(16)
+        val len = runCatching {
+            resolver.openInputStream(fileUri)?.use { inp -> readExactUpTo(inp, probe) } ?: 0
+        }.getOrDefault(0)
+        if (len <= 0) {
+            return SafBackupInspectResult(exists = false)
+        }
+        return if (isV3Magic(probe, len)) {
+            val slotFlags = probe[10].toInt() and 0xFF
+            val hasAppSlot = (slotFlags and FLAG_APP_SLOT_ACTIVE) != 0
+            val hasUserSlot = (slotFlags and FLAG_USER_SLOT_ACTIVE) != 0
+            SafBackupInspectResult(
+                exists = true,
+                formatVersion = 3,
+                requiresCustomKey = !hasAppSlot && hasUserSlot,
+                hasAppSlot = hasAppSlot,
+                fileSizeBytes = size,
+                fileName = name
+            )
+        } else if (isChunkedStreamMagic(probe, len)) {
+            val ver = if (probe[7] == 0x31.toByte()) 1 else 2
+            SafBackupInspectResult(
+                exists = true,
+                formatVersion = ver,
+                requiresCustomKey = true,
+                hasAppSlot = false,
+                fileSizeBytes = size,
+                fileName = name
+            )
+        } else {
+            SafBackupInspectResult(
+                exists = true,
+                formatVersion = 0,
+                requiresCustomKey = true,
+                hasAppSlot = false,
+                fileSizeBytes = size,
+                fileName = name
+            )
+        }
+    }
+
+    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
+        return runCatching {
+            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
     }
 
     private fun resolveSafBackupFileUri(
@@ -1223,22 +1639,41 @@ class StreamCryptoEngine(
         private const val MAX_HEADER_STR_BYTES: Int = 4096
         private const val MAX_FRAME_CIPHER_BYTES: Int = 32 * 1024 * 1024
 
+        private const val HEADER_V3_SIZE: Int = 256
+        private const val FLAG_APP_SLOT_ACTIVE: Int = 0x01
+        private const val FLAG_USER_SLOT_ACTIVE: Int = 0x02
+        private const val DOMAIN_ID_PRIMARY: Byte = 0x01
+        private const val DOMAIN_ID_DECOY: Byte = 0x02
+        private const val APP_ENVELOPE_KDF_ITERATIONS: Int = 60_000
+        private const val APP_ENVELOPE_PEPPER: String = "LK_HYBRID_ENVELOPE_SEAL_9E4B7A2F1C"
+
         private const val RECORD_TYPE_MANIFEST: Byte = 0x01
         private const val RECORD_TYPE_MEDIA_CHUNK: Byte = 0x02
         private val RECORD_TYPE_EOF: Byte = 0xFF.toByte()
 
         private val MAGIC_V1 = "LKSTRM01".toByteArray(StandardCharsets.US_ASCII)
         private val MAGIC_V2 = "LKSTRM02".toByteArray(StandardCharsets.US_ASCII)
+        private val MAGIC_V3 = "LKSTRM03".toByteArray(StandardCharsets.US_ASCII)
+
+        fun isV3Magic(bytes: ByteArray, length: Int = bytes.size): Boolean {
+            if (length < 8 || bytes.size < 8) return false
+            for (i in 0 until 8) {
+                if (bytes[i] != MAGIC_V3[i]) return false
+            }
+            return true
+        }
 
         fun isChunkedStreamMagic(bytes: ByteArray, length: Int = bytes.size): Boolean {
             if (length < 8 || bytes.size < 8) return false
             var matchV1 = true
             var matchV2 = true
+            var matchV3 = true
             for (i in 0 until 8) {
                 if (bytes[i] != MAGIC_V1[i]) matchV1 = false
                 if (bytes[i] != MAGIC_V2[i]) matchV2 = false
+                if (bytes[i] != MAGIC_V3[i]) matchV3 = false
             }
-            return matchV1 || matchV2
+            return matchV1 || matchV2 || matchV3
         }
     }
 }
