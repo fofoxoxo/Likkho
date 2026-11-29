@@ -404,6 +404,28 @@ data class TrackerDayEntry(
     }
 }
 
+enum class HabitMode(val wireValue: String, val displayLabel: String) {
+    BUILD("build", "Build Habit"),
+    QUIT("quit", "Quit Habit"),
+    HISAAB("hisaab", "Hisaab / Qty");
+
+    companion object {
+        fun fromWire(value: String?): HabitMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: BUILD
+    }
+}
+
+enum class HabitScheduleType(val wireValue: String, val displayLabel: String) {
+    DAILY("daily", "Daily"),
+    WEEKDAYS("weekdays", "Weekdays (Mon–Fri)"),
+    WEEKLY_TARGET("weekly_target", "Weekly Goal");
+
+    companion object {
+        fun fromWire(value: String?): HabitScheduleType =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: DAILY
+    }
+}
+
 data class RecurringTracker(
     val id: String,
     val name: String,
@@ -416,7 +438,13 @@ data class RecurringTracker(
     val archived: Boolean = false,
     val entries: Map<String, TrackerDayEntry> = emptyMap(),
     val createdAt: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val habitMode: HabitMode = HabitMode.BUILD,
+    val scheduleType: HabitScheduleType = HabitScheduleType.DAILY,
+    val weeklyTargetCount: Int = 5,
+    val reminderHour: Int? = null,
+    val reminderMinute: Int? = null,
+    val linkedReminderId: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -435,6 +463,12 @@ data class RecurringTracker(
         })
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
+        put("habitMode", habitMode.wireValue)
+        put("scheduleType", scheduleType.wireValue)
+        put("weeklyTargetCount", weeklyTargetCount)
+        put("reminderHour", reminderHour ?: JSONObject.NULL)
+        put("reminderMinute", reminderMinute ?: JSONObject.NULL)
+        put("linkedReminderId", linkedReminderId ?: JSONObject.NULL)
     }
 
     companion object {
@@ -450,19 +484,34 @@ data class RecurringTracker(
                     }
                 }
             }
+            val unit = obj.optString("unitLabel", "")
+            val rate = obj.optDouble("ratePerUnit", 0.0)
+            val resolvedMode = if (obj.has("habitMode") && !obj.isNull("habitMode")) {
+                HabitMode.fromWire(obj.optString("habitMode"))
+            } else if (rate > 0.0 || unit.isNotBlank()) {
+                HabitMode.HISAAB
+            } else {
+                HabitMode.BUILD
+            }
             return RecurringTracker(
                 id = obj.optString("id"),
                 name = obj.optString("name", ""),
-                unitLabel = obj.optString("unitLabel", ""),
+                unitLabel = unit,
                 defaultQuantity = obj.optDouble("defaultQuantity", 1.0),
-                ratePerUnit = obj.optDouble("ratePerUnit", 0.0),
+                ratePerUnit = rate,
                 currencySymbol = obj.optString("currencySymbol", "₹").ifBlank { "₹" },
                 accentHex = obj.optString("accentHex", "#3366CC").ifBlank { "#3366CC" },
                 notes = obj.optString("notes", ""),
                 archived = obj.optBoolean("archived", false),
                 entries = parsedEntries,
                 createdAt = obj.optLong("createdAt", 0L),
-                updatedAt = obj.optLong("updatedAt", 0L)
+                updatedAt = obj.optLong("updatedAt", 0L),
+                habitMode = resolvedMode,
+                scheduleType = HabitScheduleType.fromWire(obj.optString("scheduleType", "daily")),
+                weeklyTargetCount = obj.optInt("weeklyTargetCount", 5).coerceIn(1, 7),
+                reminderHour = if (obj.has("reminderHour") && !obj.isNull("reminderHour")) obj.optInt("reminderHour") else null,
+                reminderMinute = if (obj.has("reminderMinute") && !obj.isNull("reminderMinute")) obj.optInt("reminderMinute") else null,
+                linkedReminderId = obj.optString("linkedReminderId").takeIf { it.isNotEmpty() && !obj.isNull("linkedReminderId") }
             )
         }
     }
@@ -489,7 +538,8 @@ data class StandaloneReminder(
     val isCompleted: Boolean = false,
     val completedAt: Long? = null,
     val createdAt: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val linkedTrackerId: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -501,6 +551,7 @@ data class StandaloneReminder(
         put("completedAt", completedAt ?: JSONObject.NULL)
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
+        put("linkedTrackerId", linkedTrackerId ?: JSONObject.NULL)
     }
 
     companion object {
@@ -513,7 +564,8 @@ data class StandaloneReminder(
             isCompleted = obj.optBoolean("isCompleted", false),
             completedAt = if (obj.has("completedAt") && !obj.isNull("completedAt")) obj.optLong("completedAt") else null,
             createdAt = obj.optLong("createdAt", 0L),
-            updatedAt = obj.optLong("updatedAt", 0L)
+            updatedAt = obj.optLong("updatedAt", 0L),
+            linkedTrackerId = obj.optString("linkedTrackerId").takeIf { it.isNotEmpty() && !obj.isNull("linkedTrackerId") }
         )
     }
 }
@@ -585,6 +637,151 @@ data class PersonalDocument(
     }
 }
 
+data class TodoChecklistEntry(
+    val id: String,
+    val text: String,
+    val checked: Boolean = false
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("text", text)
+        put("checked", checked)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): TodoChecklistEntry = TodoChecklistEntry(
+            id = obj.optString("id"),
+            text = obj.optString("text", ""),
+            checked = if (obj.has("checked")) obj.optBoolean("checked", false) else obj.optBoolean("done", false)
+        )
+    }
+}
+
+data class TodoItem(
+    val id: String,
+    val title: String,
+    val content: String = "",
+    val isChecklist: Boolean = false,
+    val items: List<TodoChecklistEntry> = emptyList(),
+    val isCompleted: Boolean = false,
+    val completedAt: Long? = null,
+    val pinned: Boolean = false,
+    val isPinnedToNotification: Boolean = false,
+    val dueAtMs: Long? = null,
+    val reminderAtMs: Long? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("content", content)
+        put("isChecklist", isChecklist)
+        put("items", JSONArray().apply { items.forEach { put(it.toJson()) } })
+        put("isCompleted", isCompleted)
+        put("completedAt", completedAt ?: JSONObject.NULL)
+        put("pinned", pinned)
+        put("isPinnedToNotification", isPinnedToNotification)
+        put("dueAtMs", dueAtMs ?: JSONObject.NULL)
+        put("reminderAtMs", reminderAtMs ?: JSONObject.NULL)
+        put("createdAt", createdAt)
+        put("updatedAt", updatedAt)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): TodoItem {
+            val arr = obj.optJSONArray("items")
+            val parsedItems = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { add(TodoChecklistEntry.fromJson(it)) }
+                    }
+                }
+            }
+            return TodoItem(
+                id = obj.optString("id"),
+                title = obj.optString("title", ""),
+                content = obj.optString("content", ""),
+                isChecklist = obj.optBoolean("isChecklist", false),
+                items = parsedItems,
+                isCompleted = obj.optBoolean("isCompleted", false),
+                completedAt = if (obj.has("completedAt") && !obj.isNull("completedAt")) obj.optLong("completedAt") else null,
+                pinned = obj.optBoolean("pinned", false),
+                isPinnedToNotification = obj.optBoolean("isPinnedToNotification", false),
+                dueAtMs = if (obj.has("dueAtMs") && !obj.isNull("dueAtMs")) obj.optLong("dueAtMs") else null,
+                reminderAtMs = if (obj.has("reminderAtMs") && !obj.isNull("reminderAtMs")) obj.optLong("reminderAtMs") else null,
+                createdAt = obj.optLong("createdAt", 0L),
+                updatedAt = obj.optLong("updatedAt", 0L)
+            )
+        }
+    }
+}
+
+enum class SecretMediaType(val wireValue: String, val displayLabel: String) {
+    PHOTO("photo", "Photo"),
+    VIDEO("video", "Video"),
+    AUDIO("audio", "Audio"),
+    TEXT("text", "Text File");
+
+    companion object {
+        fun fromWire(value: String?): SecretMediaType =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: PHOTO
+    }
+}
+
+data class SecretVaultMediaItem(
+    val id: String,
+    val title: String,
+    val mediaType: SecretMediaType,
+    val fileId: String? = null,
+    val thumbnailFileId: String? = null,
+    val fileName: String = "",
+    val mimeType: String = "",
+    val fileSizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val textContent: String = "",
+    val isEncryptedText: Boolean = false,
+    val pinned: Boolean = false,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("mediaType", mediaType.wireValue)
+        put("fileId", fileId ?: JSONObject.NULL)
+        put("thumbnailFileId", thumbnailFileId ?: JSONObject.NULL)
+        put("fileName", fileName)
+        put("mimeType", mimeType)
+        put("fileSizeBytes", fileSizeBytes)
+        put("durationMs", durationMs)
+        if (textContent.isNotEmpty()) put("textContent", textContent)
+        put("isEncryptedText", isEncryptedText)
+        put("pinned", pinned)
+        put("createdAt", createdAt)
+        put("updatedAt", updatedAt)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): SecretVaultMediaItem = SecretVaultMediaItem(
+            id = obj.optString("id"),
+            title = obj.optString("title", ""),
+            mediaType = SecretMediaType.fromWire(obj.optString("mediaType", "photo")),
+            fileId = obj.optString("fileId").takeIf { it.isNotEmpty() && !obj.isNull("fileId") },
+            thumbnailFileId = obj.optString("thumbnailFileId").takeIf { it.isNotEmpty() && !obj.isNull("thumbnailFileId") },
+            fileName = obj.optString("fileName", ""),
+            mimeType = obj.optString("mimeType", ""),
+            fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
+            durationMs = obj.optLong("durationMs", 0L),
+            textContent = obj.optString("textContent", ""),
+            isEncryptedText = obj.optBoolean("isEncryptedText", false),
+            pinned = obj.optBoolean("pinned", false),
+            createdAt = obj.optLong("createdAt", 0L),
+            updatedAt = obj.optLong("updatedAt", 0L)
+        )
+    }
+}
+
 data class VaultBackupBundle(
     val logs: List<DiaryLog>,
     val customFonts: List<CustomFontItem> = emptyList(),
@@ -595,7 +792,8 @@ data class VaultBackupBundle(
     val reminders: List<StandaloneReminder> = emptyList(),
     val documents: List<PersonalDocument> = emptyList(),
     val skippedMediaCount: Int = 0,
-    val skippedMediaIds: List<String> = emptyList()
+    val skippedMediaIds: List<String> = emptyList(),
+    val secretMediaItems: List<SecretVaultMediaItem> = emptyList()
 )
 
 data class EncryptedVaultMetadata(
@@ -606,5 +804,7 @@ data class EncryptedVaultMetadata(
     val sizeBytes: Long,
     val keyHintHash: String?,
     val failedMediaCount: Int = 0,
-    val failedMediaIds: List<String> = emptyList()
+    val failedMediaIds: List<String> = emptyList(),
+    val usesCustomKey: Boolean = true,
+    val formatVersion: Int = 2
 )

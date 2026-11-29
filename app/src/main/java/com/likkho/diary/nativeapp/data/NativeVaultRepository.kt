@@ -3,6 +3,9 @@ package com.likkho.diary.nativeapp.data
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -18,7 +21,10 @@ import com.likkho.diary.nativeapp.model.PersonalDocument
 import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.RecurringTracker
 import com.likkho.diary.nativeapp.model.SavedPasswordItem
+import com.likkho.diary.nativeapp.model.SecretMediaType
+import com.likkho.diary.nativeapp.model.SecretVaultMediaItem
 import com.likkho.diary.nativeapp.model.StandaloneReminder
+import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.TrackerDayEntry
 import com.likkho.diary.nativeapp.model.VaultConfig
 import com.likkho.diary.nativeapp.model.VaultMode
@@ -633,6 +639,386 @@ class NativeVaultRepository(context: Context) {
         remaining
     }
 
+    // ==================== Everyday To-Dos & Auto-Retention (v4.0) ====================
+
+    fun getTodoRetentionDays(): Int = safPrefs.getInt(KEY_TODO_RETENTION_DAYS, DEFAULT_TODO_RETENTION_DAYS)
+
+    fun setTodoRetentionDays(days: Int) {
+        safPrefs.edit().putInt(KEY_TODO_RETENTION_DAYS, days.coerceAtLeast(0)).apply()
+    }
+
+    fun loadTodos(mode: VaultMode = VaultMode.PRIMARY): List<TodoItem> {
+        val raw = readEncryptedText(File(vaultDir(mode), FILE_TODOS)) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(TodoItem.fromJson(it)) }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveTodos(mode: VaultMode = VaultMode.PRIMARY, todos: List<TodoItem>): Boolean {
+        val arr = JSONArray().apply { todos.forEach { put(it.toJson()) } }
+        return writeEncryptedText(File(vaultDir(mode), FILE_TODOS), arr.toString())
+    }
+
+    fun upsertTodo(mode: VaultMode = VaultMode.PRIMARY, todo: TodoItem): List<TodoItem> = synchronized(vaultIoLock) {
+        val current = loadTodos(mode).toMutableList()
+        val idx = current.indexOfFirst { it.id == todo.id }
+        if (idx >= 0) current[idx] = todo else current.add(0, todo)
+        val sorted = current.sortedWith(
+            compareBy<TodoItem> { it.isCompleted }
+                .thenByDescending { it.pinned }
+                .thenByDescending { it.updatedAt }
+        )
+        saveTodos(mode, sorted)
+        sorted
+    }
+
+    fun deleteTodo(mode: VaultMode = VaultMode.PRIMARY, todoId: String): List<TodoItem> = synchronized(vaultIoLock) {
+        val remaining = loadTodos(mode).filterNot { it.id == todoId }
+        saveTodos(mode, remaining)
+        remaining
+    }
+
+    /**
+     * Deletes unpinned To-Dos whose retention window has elapsed.
+     * Retention of 0 days means Keep Forever.
+     */
+    fun pruneExpiredTodos(mode: VaultMode = VaultMode.PRIMARY): List<TodoItem> = synchronized(vaultIoLock) {
+        val current = loadTodos(mode)
+        val retentionDays = getTodoRetentionDays()
+        if (retentionDays <= 0 || current.isEmpty()) return@synchronized current
+        val cutoffMs = System.currentTimeMillis() - (retentionDays.toLong() * 86_400_000L)
+        val retained = current.filter { item ->
+            if (item.pinned) {
+                true
+            } else {
+                val anchorTime = item.completedAt ?: maxOf(item.updatedAt, item.createdAt)
+                anchorTime <= 0L || anchorTime >= cutoffMs
+            }
+        }
+        if (retained.size != current.size) {
+            saveTodos(mode, retained)
+        }
+        retained
+    }
+
+    // ==================== Second Space .nomedia Multimedia Sandbox (v4.0) ====================
+
+    fun secretVaultMediaDir(mode: VaultMode = VaultMode.DECOY): File =
+        File(vaultDir(mode), VAULT_MEDIA_DIR).apply {
+            if (!exists()) mkdirs()
+            val nomedia = File(this, ".nomedia")
+            if (!nomedia.exists()) {
+                runCatching { nomedia.createNewFile() }
+            }
+        }
+
+    fun secretVaultThumbDir(mode: VaultMode = VaultMode.DECOY): File =
+        File(vaultDir(mode), VAULT_MEDIA_THUMBS_DIR).apply {
+            if (!exists()) mkdirs()
+            val nomedia = File(this, ".nomedia")
+            if (!nomedia.exists()) {
+                runCatching { nomedia.createNewFile() }
+            }
+        }
+
+    fun resolveSecretMediaFile(mode: VaultMode, fileId: String): File? {
+        return try {
+            val file = resolveConfinedFile(secretVaultMediaDir(mode), fileId)
+            if (file.exists() && file.isFile && file.length() > 0L) file else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun resolveSecretMediaThumbFile(mode: VaultMode, thumbnailFileId: String): File? {
+        return try {
+            val file = resolveConfinedFile(secretVaultThumbDir(mode), thumbnailFileId)
+            if (file.exists() && file.isFile && file.length() > 0L) file else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun loadSecretMediaItems(mode: VaultMode = VaultMode.DECOY): List<SecretVaultMediaItem> {
+        val raw = readEncryptedText(File(vaultDir(mode), FILE_SECRET_MEDIA)) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(SecretVaultMediaItem.fromJson(it)) }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveSecretMediaItems(mode: VaultMode = VaultMode.DECOY, items: List<SecretVaultMediaItem>): Boolean {
+        val arr = JSONArray().apply { items.forEach { put(it.toJson()) } }
+        return writeEncryptedText(File(vaultDir(mode), FILE_SECRET_MEDIA), arr.toString())
+    }
+
+    fun upsertSecretMediaItem(mode: VaultMode = VaultMode.DECOY, item: SecretVaultMediaItem): List<SecretVaultMediaItem> =
+        synchronized(vaultIoLock) {
+            val current = loadSecretMediaItems(mode).toMutableList()
+            val idx = current.indexOfFirst { it.id == item.id }
+            if (idx >= 0) current[idx] = item else current.add(0, item)
+            val sorted = current.sortedWith(
+                compareByDescending<SecretVaultMediaItem> { it.pinned }.thenByDescending { it.updatedAt }
+            )
+            saveSecretMediaItems(mode, sorted)
+            sorted
+        }
+
+    fun deleteSecretMediaItem(
+        mode: VaultMode = VaultMode.DECOY,
+        itemId: String,
+        pruneFiles: Boolean = true
+    ): List<SecretVaultMediaItem> = synchronized(vaultIoLock) {
+        val current = loadSecretMediaItems(mode)
+        val removed = current.firstOrNull { it.id == itemId }
+        val remaining = current.filterNot { it.id == itemId }
+        saveSecretMediaItems(mode, remaining)
+        if (pruneFiles && removed != null) {
+            removed.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+                if (remaining.none { it.fileId == fid }) {
+                    resolveSecretMediaFile(mode, fid)?.delete()
+                }
+            }
+            removed.thumbnailFileId?.takeIf { it.isNotBlank() }?.let { tid ->
+                if (remaining.none { it.thumbnailFileId == tid }) {
+                    resolveSecretMediaThumbFile(mode, tid)?.delete()
+                }
+            }
+        }
+        remaining
+    }
+
+    /**
+     * Non-destructively copies photos, videos, audio, or text files from user's SAF/gallery URI
+     * into the isolated `.nomedia` Second Space sandbox. Original phone files are NEVER deleted.
+     */
+    fun importSecretMediaFromUri(
+        mode: VaultMode = VaultMode.DECOY,
+        uri: Uri,
+        mediaTypeHint: SecretMediaType? = null
+    ): SecretVaultMediaItem? {
+        return try {
+            val resolver = appContext.contentResolver
+            var displayName = ""
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    displayName = c.getString(0) ?: ""
+                }
+            }
+            val mime = resolver.getType(uri)?.lowercase()?.trim()
+                ?: MimeTypeMap.getFileExtensionFromUrl(displayName)
+                    ?.lowercase()
+                    ?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+                ?: "application/octet-stream"
+
+            val resolvedType = mediaTypeHint ?: when {
+                mime.startsWith("image/") -> SecretMediaType.PHOTO
+                mime.startsWith("video/") -> SecretMediaType.VIDEO
+                mime.startsWith("audio/") -> SecretMediaType.AUDIO
+                mime.startsWith("text/") || displayName.endsWith(".txt", ignoreCase = true) ||
+                    displayName.endsWith(".md", ignoreCase = true) -> SecretMediaType.TEXT
+                else -> SecretMediaType.PHOTO
+            }
+
+            val now = System.currentTimeMillis()
+            val cleanTitle = displayName.substringBeforeLast('.', displayName)
+                .ifBlank { "${resolvedType.displayLabel} ${now % 10_000}" }
+
+            if (resolvedType == SecretMediaType.TEXT) {
+                val textBytes = resolver.openInputStream(uri)?.use { inp ->
+                    val cap = 2 * 1024 * 1024 // 2 MB cap for inline encrypted text notes
+                    val baos = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16_384)
+                    var total = 0
+                    while (true) {
+                        val read = inp.read(buf)
+                        if (read == -1) break
+                        val allowed = minOf(read, cap - total)
+                        if (allowed > 0) {
+                            baos.write(buf, 0, allowed)
+                            total += allowed
+                        }
+                        if (total >= cap) break
+                    }
+                    baos.toByteArray()
+                } ?: return null
+
+                val textBody = String(textBytes, StandardCharsets.UTF_8)
+                return SecretVaultMediaItem(
+                    id = "${SECRET_MEDIA_ID_PREFIX}${now}_${java.util.UUID.randomUUID().toString().take(8)}",
+                    title = cleanTitle,
+                    mediaType = SecretMediaType.TEXT,
+                    fileName = displayName.ifBlank { "$cleanTitle.txt" },
+                    mimeType = mime.ifBlank { "text/plain" },
+                    fileSizeBytes = textBytes.size.toLong(),
+                    textContent = textBody,
+                    isEncryptedText = true,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+
+            val rawExt = displayName.substringAfterLast('.', "").lowercase()
+                .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) }
+                ?: when (resolvedType) {
+                    SecretMediaType.PHOTO -> if (mime == "image/png") "png" else if (mime == "image/webp") "webp" else "jpg"
+                    SecretMediaType.VIDEO -> if (mime == "video/webm") "webm" else "mp4"
+                    SecretMediaType.AUDIO -> if (mime == "audio/mpeg") "mp3" else "m4a"
+                    SecretMediaType.TEXT -> "txt"
+                }
+
+            val itemId = "${SECRET_MEDIA_ID_PREFIX}${now}_${java.util.UUID.randomUUID().toString().take(8)}"
+            val fileId = "${itemId}.$rawExt"
+            val destFile = resolveConfinedFile(secretVaultMediaDir(mode), fileId)
+            var totalBytes = 0L
+            val input = resolver.openInputStream(uri) ?: return null
+            BufferedInputStream(input, 32_768).use { bin ->
+                BufferedOutputStream(FileOutputStream(destFile), 32_768).use { bout ->
+                    val buf = ByteArray(32_768)
+                    while (true) {
+                        val read = bin.read(buf)
+                        if (read == -1) break
+                        bout.write(buf, 0, read)
+                        totalBytes += read
+                    }
+                    bout.flush()
+                }
+            }
+            if (totalBytes <= 0L) {
+                destFile.delete()
+                return null
+            }
+
+            var thumbFileId: String? = null
+            var durationMs = 0L
+
+            when (resolvedType) {
+                SecretMediaType.PHOTO -> {
+                    thumbFileId = generateBoundedImageThumbnail(mode, destFile, "${itemId}_thumb.jpg")
+                }
+                SecretMediaType.VIDEO -> {
+                    val videoMeta = extractVideoDurationAndThumb(mode, destFile, "${itemId}_thumb.jpg")
+                    durationMs = videoMeta.first
+                    thumbFileId = videoMeta.second
+                }
+                SecretMediaType.AUDIO -> {
+                    durationMs = extractAudioDurationMs(destFile)
+                }
+                SecretMediaType.TEXT -> Unit
+            }
+
+            SecretVaultMediaItem(
+                id = itemId,
+                title = cleanTitle,
+                mediaType = resolvedType,
+                fileId = fileId,
+                thumbnailFileId = thumbFileId,
+                fileName = displayName.ifBlank { fileId },
+                mimeType = mime,
+                fileSizeBytes = totalBytes,
+                durationMs = durationMs,
+                isEncryptedText = false,
+                createdAt = now,
+                updatedAt = now
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun generateBoundedImageThumbnail(mode: VaultMode, sourceFile: File, thumbFileId: String): String? {
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(sourceFile.absolutePath, boundsOpts)
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var sampleSize = 1
+            while (srcW / sampleSize > 720 || srcH / sampleSize > 720) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts) ?: return null
+            saveScaledThumbnailBitmap(mode, decoded, thumbFileId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractVideoDurationAndThumb(mode: VaultMode, videoFile: File, thumbFileId: String): Pair<Long, String?> {
+        var duration = 0L
+        var thumbId: String? = null
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L)
+            if (frame != null) {
+                thumbId = saveScaledThumbnailBitmap(mode, frame, thumbFileId)
+            }
+        } catch (_: Exception) {
+            // Leave metadata empty on unsupported codec
+        } finally {
+            runCatching { retriever.release() }
+        }
+        return duration to thumbId
+    }
+
+    private fun extractAudioDurationMs(audioFile: File): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(audioFile.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun saveScaledThumbnailBitmap(mode: VaultMode, bitmap: Bitmap, thumbFileId: String): String? {
+        return try {
+            val maxDim = 360
+            val w = bitmap.width
+            val h = bitmap.height
+            val targetBitmap = if (w > maxDim || h > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / w.toFloat(), maxDim.toFloat() / h.toFloat())
+                val dstW = maxOf(1, (w * ratio).toInt())
+                val dstH = maxOf(1, (h * ratio).toInt())
+                Bitmap.createScaledBitmap(bitmap, dstW, dstH, true).also {
+                    if (it !== bitmap) bitmap.recycle()
+                }
+            } else {
+                bitmap
+            }
+            val thumbFile = resolveConfinedFile(secretVaultThumbDir(mode), thumbFileId)
+            FileOutputStream(thumbFile).use { fos ->
+                targetBitmap.compress(Bitmap.CompressFormat.JPEG, 80, fos)
+                fos.flush()
+            }
+            targetBitmap.recycle()
+            if (thumbFile.exists() && thumbFile.length() > 0L) thumbFileId else null
+        } catch (_: Exception) {
+            runCatching { bitmap.recycle() }
+            null
+        }
+    }
+
     // ==================== Saved Word Analyses (JSON preserved 1:1) ====================
 
     fun loadSavedWordAnalysesJson(mode: VaultMode): String {
@@ -676,7 +1062,9 @@ class NativeVaultRepository(context: Context) {
                 keyHintHash = obj.optString("keyHintHash").takeIf { it.isNotEmpty() && !obj.isNull("keyHintHash") }
                     ?: getEncryptionKeyHintHash(mode),
                 failedMediaCount = obj.optInt("failedMediaCount", 0),
-                failedMediaIds = failedIds
+                failedMediaIds = failedIds,
+                usesCustomKey = obj.optBoolean("usesCustomKey", true),
+                formatVersion = obj.optInt("formatVersion", 2)
             )
         } catch (_: Exception) {
             EncryptedVaultMetadata(
@@ -700,6 +1088,8 @@ class NativeVaultRepository(context: Context) {
             put("keyHintHash", meta.keyHintHash ?: JSONObject.NULL)
             put("failedMediaCount", meta.failedMediaCount)
             put("failedMediaIds", JSONArray().apply { meta.failedMediaIds.forEach { put(it) } })
+            put("usesCustomKey", meta.usesCustomKey)
+            put("formatVersion", meta.formatVersion)
         }
         return writeEncryptedText(File(vaultDir(mode), FILE_BACKUP_META), obj.toString())
     }
@@ -1164,15 +1554,20 @@ class NativeVaultRepository(context: Context) {
         private const val KEY_DARK_THEME = "native_dark_theme_enabled"
         private const val KEY_DARK_ICONS_ON_LIGHT = "saved_dark_icons_on_light"
         private const val KEY_FULLSCREEN_ENABLED = "saved_fullscreen_enabled"
+        private const val KEY_TODO_RETENTION_DAYS = "everyday_todo_retention_days"
+        const val DEFAULT_TODO_RETENTION_DAYS = 7
 
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "likkho_native_vault_master_v1"
         private const val VAULTS_ROOT_DIR = "likkho_vaults"
+        private const val VAULT_MEDIA_DIR = "vault_media"
+        private const val VAULT_MEDIA_THUMBS_DIR = "vault_media_thumbs"
         private const val MEDIA_IMAGES_DIR = "likkho_media"
         private const val MEDIA_AUDIO_DIR = "likkho_audio"
         private const val MEDIA_DOCS_DIR = "likkho_docs"
         private const val PREVIEW_CACHE_DIR = "likkho_previews"
         const val DOCUMENT_ID_PREFIX = "lkdoc_"
+        const val SECRET_MEDIA_ID_PREFIX = "lksec_"
 
         private const val FILE_LOGS = "logs.enc"
         private const val FILE_CUSTOM_FONTS = "custom_fonts.enc"
@@ -1182,6 +1577,8 @@ class NativeVaultRepository(context: Context) {
         private const val FILE_TRACKERS = "trackers.enc"
         private const val FILE_REMINDERS = "reminders.enc"
         private const val FILE_DOCUMENTS = "documents.enc"
+        private const val FILE_TODOS = "todos.enc"
+        private const val FILE_SECRET_MEDIA = "secret_media.enc"
         private const val FILE_WORD_ANALYSES = "word_analyses.enc"
         private const val FILE_BACKUP_META = "backup_meta.enc"
         private const val FILE_KEY_HASH = "encryption_key_hash.enc"

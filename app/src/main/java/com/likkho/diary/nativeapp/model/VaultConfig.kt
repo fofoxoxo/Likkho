@@ -8,6 +8,8 @@ data class VaultDomainConfig(
     val mode: VaultMode,
     val dbFilename: String,
     val safFolderName: String,
+    val legacyDbFilenames: List<String>,
+    val legacySafFolderName: String,
     val kdfAlgorithm: String,
     val kdfDigestName: String,
     val kdfIterations: Int,
@@ -19,8 +21,10 @@ data class VaultDomainConfig(
 object VaultConfig {
     val PRIMARY = VaultDomainConfig(
         mode = VaultMode.PRIMARY,
-        dbFilename = "real_vault.db",
-        safFolderName = ".likkho_backups",
+        dbFilename = "store_01.lkdb",
+        safFolderName = ".lk_store",
+        legacyDbFilenames = listOf("real_vault.db", "likkho_encrypted_vault.json", "likkho_encrypted_vault.bak"),
+        legacySafFolderName = ".likkho_backups",
         kdfAlgorithm = "PBKDF2WithHmacSHA256",
         kdfDigestName = "SHA-256",
         kdfIterations = 100_000,
@@ -31,8 +35,10 @@ object VaultConfig {
 
     val DECOY = VaultDomainConfig(
         mode = VaultMode.DECOY,
-        dbFilename = "decoy_vault.db",
-        safFolderName = ".likkho_decoy_backups",
+        dbFilename = "store_02.lkdb",
+        safFolderName = ".lk_store",
+        legacyDbFilenames = listOf("decoy_vault.db"),
+        legacySafFolderName = ".likkho_decoy_backups",
         kdfAlgorithm = "PBKDF2WithHmacSHA512",
         kdfDigestName = "SHA-512",
         kdfIterations = 210_000,

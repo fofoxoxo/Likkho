@@ -1113,15 +1113,12 @@ class StreamCryptoEngine(
         vaultMode: VaultMode
     ): Uri? {
         val cfg = VaultConfig.forMode(vaultMode)
-        val candidates = if (vaultMode == VaultMode.DECOY) {
-            listOf(cfg.dbFilename)
-        } else {
-            listOf(cfg.dbFilename, "likkho_encrypted_vault.json", "likkho_encrypted_vault.bak")
-        }
+        val candidates = (listOf(cfg.dbFilename) + cfg.legacyDbFilenames).distinct()
         return try {
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val backupDirDocId = findChildDocumentId(resolver, treeUri, rootDocId, cfg.safFolderName)
-            val searchDirs = listOfNotNull(backupDirDocId, rootDocId)
+            val stealthDirDocId = findChildDocumentId(resolver, treeUri, rootDocId, cfg.safFolderName)
+            val legacyDirDocId = findChildDocumentId(resolver, treeUri, rootDocId, cfg.legacySafFolderName)
+            val searchDirs = listOfNotNull(stealthDirDocId, legacyDirDocId, rootDocId).distinct()
             for (dirId in searchDirs) {
                 for (name in candidates) {
                     val fileDocId = findChildDocumentId(resolver, treeUri, dirId, name)
