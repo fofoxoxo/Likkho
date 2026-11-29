@@ -27,8 +27,6 @@ import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
@@ -81,13 +79,12 @@ private enum class NotesFilter(val label: String) {
 }
 
 /**
- * Everyday Tab 1: Native Notes & Checklists.
+ * Hidden Quick Notes Vault (unlocked by holding "Likkho" for 5 seconds in Main Space).
  *
- * Features:
- * - Live search filtering from EverydayShellScreen header
+ * - Live search filtering
  * - Filter chips (`All`, `Active`, `Checklists`, `Done`)
  * - Interactive 1-tap checklist item toggle
- * - Notification-shade pin toggle synced via [QuickNoteSystemSync]
+ * - Strictly silent: Quick Notes never trigger or pin OS notifications
  * - Rectangular `+ Note` & `+ Checklist` creation actions
  */
 @Composable
@@ -129,17 +126,14 @@ fun NotesTabScreen(
         }
     }
 
-    fun persistAndSync(
+    fun persistSilently(
         nextNotes: List<QuickNote>,
-        targetForNotif: QuickNote?,
-        cancelId: String?,
         feedback: String?
     ) {
         onNotesUpdated(nextNotes)
         scope.launch(Dispatchers.IO) {
             repository.saveQuickNotes(vaultMode, nextNotes)
-            QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(context, nextNotes)
-            QuickNoteSystemSync.syncQuickNoteNotification(context, targetForNotif, cancelId)
+            QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(context, nextNotes)
         }
         if (!feedback.isNullOrBlank()) {
             feedbackBanner = feedback
@@ -177,7 +171,6 @@ fun NotesTabScreen(
             }
             .sortedWith(
                 compareBy<QuickNote> { it.isDone }
-                    .thenByDescending { it.isPinnedToNotification }
                     .thenByDescending { maxOf(it.updatedAt, it.createdAt) }
             )
     }
@@ -313,15 +306,13 @@ fun NotesTabScreen(
                                         n.copy(
                                             items = nextItems,
                                             isDone = allDone,
+                                            isPinnedToNotification = false,
                                             updatedAt = System.currentTimeMillis()
                                         )
                                     }
                                 }
-                                val target = updated.firstOrNull { it.id == note.id }
-                                persistAndSync(
+                                persistSilently(
                                     nextNotes = updated,
-                                    targetForNotif = if (target?.isDone == true) null else target,
-                                    cancelId = target?.id,
                                     feedback = null
                                 )
                             },
@@ -331,6 +322,7 @@ fun NotesTabScreen(
                                         val nextDone = !n.isDone
                                         n.copy(
                                             isDone = nextDone,
+                                            isPinnedToNotification = false,
                                             items = n.items.map { it.copy(checked = nextDone) },
                                             updatedAt = System.currentTimeMillis()
                                         )
@@ -344,31 +336,8 @@ fun NotesTabScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     "Restored to active."
                                 }
-                                persistAndSync(
+                                persistSilently(
                                     nextNotes = updated,
-                                    targetForNotif = if (target?.isDone == true) null else target,
-                                    cancelId = target?.id,
-                                    feedback = msg
-                                )
-                            },
-                            onTogglePin = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val updated = notes.map { n ->
-                                    if (n.id != note.id) n else n.copy(
-                                        isPinnedToNotification = !n.isPinnedToNotification,
-                                        updatedAt = System.currentTimeMillis()
-                                    )
-                                }
-                                val target = updated.firstOrNull { it.id == note.id }
-                                val msg = if (target?.isPinnedToNotification == true) {
-                                    "Pinned to Notification bar."
-                                } else {
-                                    "Unpinned from Notification bar."
-                                }
-                                persistAndSync(
-                                    nextNotes = updated,
-                                    targetForNotif = if (target?.isPinnedToNotification == true && !target.isDone) target else null,
-                                    cancelId = target?.id,
                                     feedback = msg
                                 )
                             },
@@ -451,22 +420,16 @@ fun NotesTabScreen(
                 editingNote = null
             },
             onSave = { saved ->
-                val exists = notes.any { it.id == saved.id }
+                val cleanSaved = saved.copy(isPinnedToNotification = false)
+                val exists = notes.any { it.id == cleanSaved.id }
                 val nextNotes = if (exists) {
-                    notes.map { if (it.id == saved.id) saved else it }
+                    notes.map { if (it.id == cleanSaved.id) cleanSaved else it }
                 } else {
-                    listOf(saved) + notes
+                    listOf(cleanSaved) + notes
                 }
-                val msg = if (saved.isPinnedToNotification && !saved.isDone) {
-                    "Saved & pinned to Notification."
-                } else {
-                    "Note saved."
-                }
-                persistAndSync(
+                persistSilently(
                     nextNotes = nextNotes,
-                    targetForNotif = if (saved.isPinnedToNotification && !saved.isDone) saved else null,
-                    cancelId = saved.id,
-                    feedback = msg
+                    feedback = "Quick Note saved."
                 )
                 creatingIsChecklist = null
                 editingNote = null
@@ -477,7 +440,7 @@ fun NotesTabScreen(
     pendingDeleteNote?.let { target ->
         LikkhoHairlineDialog(
             onDismissRequest = { pendingDeleteNote = null },
-            title = "Delete Note",
+            title = "Delete Quick Note",
             leadingIcon = Icons.Outlined.WarningAmber,
             leadingIconTint = colors.crimson,
             borderColor = colors.crimson,
@@ -494,11 +457,9 @@ fun NotesTabScreen(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         val remaining = notes.filterNot { it.id == target.id }
-                        persistAndSync(
+                        persistSilently(
                             nextNotes = remaining,
-                            targetForNotif = null,
-                            cancelId = target.id,
-                            feedback = "Deleted \"${target.title.ifBlank { "Note" }}\"."
+                            feedback = "Deleted \"${target.title.ifBlank { "Quick Note" }}\"."
                         )
                         pendingDeleteNote = null
                     }
@@ -521,7 +482,6 @@ private fun EverydayNoteCard(
     note: QuickNote,
     onToggleChecklistItem: (String) -> Unit,
     onToggleDone: () -> Unit,
-    onTogglePin: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -698,67 +658,33 @@ private fun EverydayNoteCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .background(if (note.isDone) colors.surface else colors.emerald.copy(alpha = 0.10f))
-                        .border(
-                            LikkhoHairlineBorder,
-                            if (note.isDone) colors.border else colors.emerald,
-                            RectangleShape
-                        )
-                        .clickable { onToggleDone() }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = if (note.isDone) colors.text else colors.emerald,
-                        modifier = Modifier.size(14.dp)
+            Row(
+                modifier = Modifier
+                    .height(30.dp)
+                    .background(if (note.isDone) colors.surface else colors.emerald.copy(alpha = 0.10f))
+                    .border(
+                        LikkhoHairlineBorder,
+                        if (note.isDone) colors.border else colors.emerald,
+                        RectangleShape
                     )
-                    Text(
-                        text = if (note.isDone) "Reopen" else "Done",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = if (note.isDone) colors.text else colors.emerald
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .background(
-                            if (note.isPinnedToNotification) colors.accent.copy(alpha = 0.10f)
-                            else colors.surface
-                        )
-                        .border(
-                            LikkhoHairlineBorder,
-                            if (note.isPinnedToNotification) colors.accent else colors.border,
-                            RectangleShape
-                        )
-                        .clickable { onTogglePin() }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = if (note.isPinnedToNotification) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
-                        contentDescription = null,
-                        tint = if (note.isPinnedToNotification) colors.accent else colors.muted,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = if (note.isPinnedToNotification) "Pinned" else "Pin Notif",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = if (note.isPinnedToNotification) colors.accent else colors.muted
-                    )
-                }
+                    .clickable { onToggleDone() }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = if (note.isDone) colors.text else colors.emerald,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (note.isDone) "Reopen" else "Done",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = if (note.isDone) colors.text else colors.emerald
+                )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -840,7 +766,7 @@ private fun NotesEmptyState(
                 text = when {
                     hasSearchQuery -> "No matching notes"
                     hasNotes -> "No $filterLabel notes"
-                    else -> "No Notes Yet"
+                    else -> "No Quick Notes Yet"
                 },
                 fontFamily = LikkhoFontFamilies.Serif,
                 fontWeight = FontWeight.Bold,
@@ -851,9 +777,9 @@ private fun NotesEmptyState(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = when {
-                    hasSearchQuery -> "No notes match \"${searchQuery.trim()}\"."
+                    hasSearchQuery -> "No quick notes match \"${searchQuery.trim()}\"."
                     hasNotes -> "Switch the filter above or tap + Note to add another entry."
-                    else -> "Create quick notes or interactive checklists synced directly with your Notification shade & Home widget."
+                    else -> "Quick Notes live silently inside this hidden vault with zero notifications. Capture anytime via the Quick Note shortcut or Quick Settings tile."
                 },
                 fontFamily = LikkhoFontFamilies.Sans,
                 fontSize = 12.sp,

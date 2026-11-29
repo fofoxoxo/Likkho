@@ -170,10 +170,10 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="quick_note_short_label">Quick Note</string>
-              <string name="quick_note_long_label">Create Quick Note</string>
-              <string name="new_diary_short_label">New Diary</string>
-              <string name="new_diary_long_label">Write New Diary</string>
-              <string name="widget_description">Latest Quick Note &amp; one-tap Diary / Quick Note capture</string>
+              <string name="quick_note_long_label">Silent Quick Note</string>
+              <string name="new_todo_short_label">New To-Do</string>
+              <string name="new_todo_long_label">Create New To-Do</string>
+              <string name="widget_description">Active To-Do &amp; one-tap To-Do / Quick Note capture</string>
           </resources>
           EOF
 
@@ -192,13 +192,13 @@ jobs:
                       android:targetClass="com.likkho.diary.nativeapp.NativeMainActivity" />
               </shortcut>
               <shortcut
-                  android:shortcutId="new_diary"
+                  android:shortcutId="new_todo"
                   android:enabled="true"
                   android:icon="@android:drawable/ic_input_add"
-                  android:shortcutShortLabel="@string/new_diary_short_label"
-                  android:shortcutLongLabel="@string/new_diary_long_label">
+                  android:shortcutShortLabel="@string/new_todo_short_label"
+                  android:shortcutLongLabel="@string/new_todo_long_label">
                   <intent
-                      android:action="com.likkho.diary.ACTION_NEW_DIARY"
+                      android:action="com.likkho.diary.ACTION_TODO"
                       android:targetPackage="com.likkho.diary"
                       android:targetClass="com.likkho.diary.nativeapp.NativeMainActivity" />
               </shortcut>
@@ -271,16 +271,16 @@ jobs:
                   </LinearLayout>
 
                   <TextView
-                      android:id="@+id/widget_btn_new_diary"
+                      android:id="@+id/widget_btn_new_todo"
                       android:layout_width="wrap_content"
                       android:layout_height="30dp"
                       android:layout_marginEnd="6dp"
-                      android:background="@drawable/likkho_widget_btn_secondary"
+                      android:background="@drawable/likkho_widget_btn_primary"
                       android:gravity="center"
                       android:paddingStart="10dp"
                       android:paddingEnd="10dp"
-                      android:text="+ Diary"
-                      android:textColor="#202122"
+                      android:text="+ To-Do"
+                      android:textColor="#FFFFFF"
                       android:textSize="11sp"
                       android:textStyle="bold" />
 
@@ -288,12 +288,12 @@ jobs:
                       android:id="@+id/widget_btn_quick_note"
                       android:layout_width="wrap_content"
                       android:layout_height="30dp"
-                      android:background="@drawable/likkho_widget_btn_primary"
+                      android:background="@drawable/likkho_widget_btn_secondary"
                       android:gravity="center"
                       android:paddingStart="10dp"
                       android:paddingEnd="10dp"
                       android:text="+ Quick Note"
-                      android:textColor="#FFFFFF"
+                      android:textColor="#202122"
                       android:textSize="11sp"
                       android:textStyle="bold" />
               </LinearLayout>
@@ -311,7 +311,7 @@ jobs:
                   android:layout_height="wrap_content"
                   android:ellipsize="end"
                   android:maxLines="1"
-                  android:text="No active quick note"
+                  android:text="No active to-dos"
                   android:textColor="#000000"
                   android:textSize="13sp"
                   android:textStyle="bold" />
@@ -323,7 +323,7 @@ jobs:
                   android:layout_marginTop="2dp"
                   android:ellipsize="end"
                   android:maxLines="2"
-                  android:text="Tap + Quick Note to pin a note here &amp; notification"
+                  android:text="Tap + To-Do to create or pin a task"
                   android:textColor="#54595D"
                   android:textSize="11sp" />
           </LinearLayout>
@@ -384,9 +384,9 @@ jobs:
           </resources>
           EOF
 
-          # Register ReminderReceiver, QuickNoteReceiver, LikkhoWidgetProvider and QuickNoteTileService inside <application>
+          # Register ReminderReceiver, TodoReceiver, LikkhoWidgetProvider, LikkhoQuickNoteTileService and LikkhoTodoTileService inside <application>
           if ! grep -q "LikkhoWidgetProvider" "$MANIFEST"; then
-            sed -i 's/<\/application>/    <receiver android:name=".ReminderReceiver" android:exported="false">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" \/>\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>\n                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" \/>\n            <\/intent-filter>\n        <\/receiver>\n        <receiver android:name=".QuickNoteReceiver" android:exported="false" \/>\n        <receiver android:name=".LikkhoWidgetProvider" android:exported="true" android:label="Likkho Quick Note \&amp; Diary">\n            <intent-filter>\n                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" \/>\n            <\/intent-filter>\n            <meta-data android:name="android.appwidget.provider" android:resource="@xml\/likkho_widget_info" \/>\n        <\/receiver>\n        <service android:name=".QuickNoteTileService" android:label="Quick Note" android:icon="@android:drawable\/ic_menu_edit" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">\n            <intent-filter>\n                <action android:name="android.service.quicksettings.action.QS_TILE" \/>\n            <\/intent-filter>\n        <\/service>\n    <\/application>/' "$MANIFEST"
+            sed -i 's/<\/application>/    <receiver android:name=".ReminderReceiver" android:exported="false">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" \/>\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>\n                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" \/>\n            <\/intent-filter>\n        <\/receiver>\n        <receiver android:name=".TodoReceiver" android:exported="false">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" \/>\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>\n            <\/intent-filter>\n        <\/receiver>\n        <receiver android:name=".LikkhoWidgetProvider" android:exported="true" android:label="Likkho To-Do \&amp; Quick Note">\n            <intent-filter>\n                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" \/>\n            <\/intent-filter>\n            <meta-data android:name="android.appwidget.provider" android:resource="@xml\/likkho_widget_info" \/>\n        <\/receiver>\n        <service android:name=".LikkhoQuickNoteTileService" android:label="Quick Note" android:icon="@android:drawable\/ic_menu_edit" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">\n            <intent-filter>\n                <action android:name="android.service.quicksettings.action.QS_TILE" \/>\n            <\/intent-filter>\n        <\/service>\n        <service android:name=".LikkhoTodoTileService" android:label="New To-Do" android:icon="@android:drawable\/ic_input_add" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">\n            <intent-filter>\n                <action android:name="android.service.quicksettings.action.QS_TILE" \/>\n            <\/intent-filter>\n        <\/service>\n    <\/application>/' "$MANIFEST"
           fi
 
           # Set Likkho launcher icon (white background with black "Likkho" text) in density-specific mipmap folders only
@@ -421,46 +421,21 @@ jobs:
           }
           EOF
 
-          # 1b. Create QuickNoteReceiver.java for Notification Shade actions (Done & Dismiss)
-          cat << 'EOF' > "$PKG_DIR/QuickNoteReceiver.java"
+          # 1b. Create TodoReceiver.java for To-Do Notification Shade actions (Done / Dismiss / Due Alarms)
+          cat << 'EOF' > "$PKG_DIR/TodoReceiver.java"
           package com.likkho.diary;
 
-          import android.app.NotificationManager;
           import android.content.BroadcastReceiver;
           import android.content.Context;
           import android.content.Intent;
-          import android.content.SharedPreferences;
-          import com.likkho.diary.nativeapp.NativeMainActivity;
-          import java.util.HashSet;
-          import java.util.Set;
+          import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler;
 
-          public class QuickNoteReceiver extends BroadcastReceiver {
-              public static final String ACTION_DONE = "com.likkho.diary.ACTION_QUICK_NOTE_DONE";
-              public static final String ACTION_DISMISS = "com.likkho.diary.ACTION_QUICK_NOTE_DISMISS";
-
+          public class TodoReceiver extends BroadcastReceiver {
               @Override
               public void onReceive(Context context, Intent intent) {
-                  if (intent == null) return;
-                  String action = intent.getAction();
-                  String noteId = intent.getStringExtra("noteId");
-                  int notifId = intent.getIntExtra("notifId", 88000);
-
-                  NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-                  if (nm != null) {
-                      nm.cancel(notifId);
-                  }
-
-                  if (ACTION_DONE.equals(action) && noteId != null && !noteId.isEmpty()) {
-                      if (NativeMainActivity.currentInstance != null) {
-                          NativeMainActivity.currentInstance.onQuickNoteMarkedDone(noteId);
-                      } else {
-                          SharedPreferences prefs = context.getSharedPreferences("likkho_saf_prefs", Context.MODE_PRIVATE);
-                          Set<String> existing = prefs.getStringSet("pending_done_quick_note_ids", null);
-                          Set<String> nextSet = existing != null ? new HashSet<>(existing) : new HashSet<>();
-                          nextSet.add(noteId);
-                          prefs.edit().putStringSet("pending_done_quick_note_ids", nextSet).apply();
-                      }
-                  }
+                  if (context == null) return;
+                  PendingResult pendingResult = goAsync();
+                  TodoNotificationScheduler.handleBroadcastAsync(context, intent, pendingResult);
               }
           }
           EOF
@@ -505,17 +480,17 @@ jobs:
                   RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.likkho_widget_layout);
 
                   SharedPreferences prefs = context.getSharedPreferences("likkho_saf_prefs", Context.MODE_PRIVATE);
-                  String title = prefs.getString("widget_quick_note_title", "");
-                  String body = prefs.getString("widget_quick_note_body", "");
+                  String title = prefs.getString("widget_todo_title", "");
+                  String body = prefs.getString("widget_todo_body", "");
 
                   if (title == null || title.trim().isEmpty()) {
-                      views.setTextViewText(R.id.widget_note_title, "No active quick note");
-                      views.setTextViewText(R.id.widget_note_body, "Tap + Quick Note to pin a note here & notification");
+                      views.setTextViewText(R.id.widget_note_title, "No active to-dos");
+                      views.setTextViewText(R.id.widget_note_body, "Tap + To-Do to create or pin a task");
                   } else {
                       views.setTextViewText(R.id.widget_note_title, title.trim());
                       views.setTextViewText(
                           R.id.widget_note_body,
-                          (body != null && !body.trim().isEmpty()) ? body.trim() : "Pinned quick note"
+                          (body != null && !body.trim().isEmpty()) ? body.trim() : "Active to-do"
                       );
                   }
 
@@ -529,17 +504,17 @@ jobs:
                   );
                   views.setOnClickPendingIntent(R.id.widget_root, openAppPi);
 
-                  Intent newDiaryIntent = new Intent(context, NativeMainActivity.class);
-                  newDiaryIntent.setAction("com.likkho.diary.ACTION_NEW_DIARY");
-                  newDiaryIntent.putExtra("action", "new_diary");
-                  newDiaryIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                  PendingIntent newDiaryPi = PendingIntent.getActivity(
+                  Intent newTodoIntent = new Intent(context, NativeMainActivity.class);
+                  newTodoIntent.setAction("com.likkho.diary.ACTION_TODO");
+                  newTodoIntent.putExtra("action", "todo");
+                  newTodoIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  PendingIntent newTodoPi = PendingIntent.getActivity(
                       context,
                       302,
-                      newDiaryIntent,
+                      newTodoIntent,
                       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                   );
-                  views.setOnClickPendingIntent(R.id.widget_btn_new_diary, newDiaryPi);
+                  views.setOnClickPendingIntent(R.id.widget_btn_new_todo, newTodoPi);
 
                   Intent quickNoteIntent = new Intent(context, NativeMainActivity.class);
                   quickNoteIntent.setAction("com.likkho.diary.ACTION_QUICK_NOTE");
@@ -558,8 +533,8 @@ jobs:
           }
           EOF
 
-          # 1d. Create QuickNoteTileService.java for Android Quick Settings Shade Tile
-          cat << 'EOF' > "$PKG_DIR/QuickNoteTileService.java"
+          # 1d. Create LikkhoQuickNoteTileService.java (launches silent QuickNoteModal)
+          cat << 'EOF' > "$PKG_DIR/LikkhoQuickNoteTileService.java"
           package com.likkho.diary;
 
           import android.content.Intent;
@@ -568,7 +543,7 @@ jobs:
           import android.service.quicksettings.TileService;
           import com.likkho.diary.nativeapp.NativeMainActivity;
 
-          public class QuickNoteTileService extends TileService {
+          public class LikkhoQuickNoteTileService extends TileService {
               @Override
               public void onStartListening() {
                   super.onStartListening();
@@ -592,7 +567,60 @@ jobs:
                       try {
                           android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
                               this,
-                              0,
+                              401,
+                              intent,
+                              android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+                          );
+                          startActivityAndCollapse(pi);
+                          return;
+                      } catch (Exception ignored) {}
+                  }
+                  try {
+                      startActivityAndCollapse(intent);
+                  } catch (Exception e) {
+                      try {
+                          startActivity(intent);
+                      } catch (Exception ignored) {}
+                  }
+              }
+          }
+          EOF
+
+          # 1e. Create LikkhoTodoTileService.java (launches TodoModal directly)
+          cat << 'EOF' > "$PKG_DIR/LikkhoTodoTileService.java"
+          package com.likkho.diary;
+
+          import android.content.Intent;
+          import android.os.Build;
+          import android.service.quicksettings.Tile;
+          import android.service.quicksettings.TileService;
+          import com.likkho.diary.nativeapp.NativeMainActivity;
+
+          public class LikkhoTodoTileService extends TileService {
+              @Override
+              public void onStartListening() {
+                  super.onStartListening();
+                  Tile tile = getQsTile();
+                  if (tile != null) {
+                      tile.setState(Tile.STATE_ACTIVE);
+                      tile.setLabel("New To-Do");
+                      tile.updateTile();
+                  }
+              }
+
+              @Override
+              public void onClick() {
+                  super.onClick();
+                  Intent intent = new Intent(this, NativeMainActivity.class);
+                  intent.setAction("com.likkho.diary.ACTION_TODO");
+                  intent.putExtra("action", "todo");
+                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                      try {
+                          android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                              this,
+                              402,
                               intent,
                               android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
                           );

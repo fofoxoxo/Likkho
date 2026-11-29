@@ -1,15 +1,9 @@
 package com.likkho.diary.nativeapp.ui.screens
 
-import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
@@ -36,22 +30,17 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -82,8 +71,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.QuickNoteChecklistItem
@@ -96,7 +83,6 @@ import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -104,208 +90,37 @@ import java.util.UUID
 import kotlin.math.abs
 
 /**
- * Synchronizes active Quick Notes with Android Notifications (`likkho_quick_notes_channel`),
- * Home Screen Widget (`LikkhoWidgetProvider`), Quick Settings Tile (`QuickNoteTileService`),
- * and pinned Home Screen Shortcuts.
+ * Silent helper for Quick Notes (`LikkhoQuickNoteTileService` & launcher shortcut).
+ *
+ * Strict v4.0 Notification Policy:
+ * - Quick Notes NEVER post, pin, or schedule OS notifications or Home Widget previews.
+ * - Any legacy pre-v4.0 notification IDs are actively cancelled on sync.
  */
 object QuickNoteSystemSync {
 
-    private const val PREFS_NAME = "likkho_saf_prefs"
-    private const val WIDGET_KEY_TITLE = "widget_quick_note_title"
-    private const val WIDGET_KEY_BODY = "widget_quick_note_body"
-    private const val CHANNEL_ID = "likkho_quick_notes_channel"
     private const val ACTION_QUICK_NOTE = "com.likkho.diary.ACTION_QUICK_NOTE"
-    private const val ACTION_DONE = "com.likkho.diary.ACTION_QUICK_NOTE_DONE"
-    private const val ACTION_DISMISS = "com.likkho.diary.ACTION_QUICK_NOTE_DISMISS"
+    private const val TILE_SERVICE_CLASS = "com.likkho.diary.LikkhoQuickNoteTileService"
 
-    fun syncActiveNoteToHomeWidgetAndTile(context: Context, notes: List<QuickNote>) {
+    private fun legacyNotifIdForNote(noteId: String): Int =
+        88_000 + (abs(noteId.hashCode().toLong()) % 10_000L).toInt()
+
+    fun cancelAllLegacyQuickNoteNotifications(context: Context, notes: List<QuickNote>) {
         val appCtx = context.applicationContext
-        val activeNotes = notes.filter { !it.isDone }
-        val chosen = activeNotes.firstOrNull { it.isPinnedToNotification } ?: activeNotes.firstOrNull()
-
-        val title: String
-        val summary: String
-        if (chosen == null) {
-            title = ""
-            summary = ""
-        } else {
-            title = chosen.title.ifBlank { "Quick Note" }.trim()
-            summary = when {
-                chosen.isChecklist && chosen.items.isNotEmpty() -> {
-                    val pending = chosen.items.filter { !it.checked }.map { "☐ ${it.text}" }
-                    val done = chosen.items.filter { it.checked }.map { "☑ ${it.text}" }
-                    (pending + done).joinToString(" · ")
-                }
-                chosen.content.isNotBlank() -> chosen.content.replace(Regex("\\s+"), " ").trim()
-                chosen.items.isNotEmpty() -> chosen.items.joinToString(" · ") { it.text }
-                else -> ""
-            }.take(220)
+        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        notes.forEach { note ->
+            runCatching { nm.cancel(legacyNotifIdForNote(note.id)) }
         }
+        refreshQuickNoteTile(appCtx)
+    }
 
-        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(WIDGET_KEY_TITLE, title)
-            .putString(WIDGET_KEY_BODY, summary)
-            .apply()
-
-        // Refresh LikkhoWidgetProvider if registered in app manifest
-        runCatching {
-            val widgetClass = Class.forName("com.likkho.diary.LikkhoWidgetProvider")
-            val method = widgetClass.getMethod("updateAllWidgets", Context::class.java)
-            method.invoke(null, appCtx)
-        }.onFailure {
-            runCatching {
-                val component = ComponentName(appCtx, "com.likkho.diary.LikkhoWidgetProvider")
-                val manager = AppWidgetManager.getInstance(appCtx)
-                val ids = manager?.getAppWidgetIds(component)
-                if (ids != null && ids.isNotEmpty()) {
-                    val updateIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).apply {
-                        setComponent(component)
-                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
-                    }
-                    appCtx.sendBroadcast(updateIntent)
-                }
-            }
-        }
-
-        // Request Android Quick Settings Tile refresh (API 24+)
+    fun refreshQuickNoteTile(context: Context) {
+        val appCtx = context.applicationContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching {
-                val tileComp = ComponentName(appCtx, "com.likkho.diary.QuickNoteTileService")
+                val tileComp = ComponentName(appCtx, TILE_SERVICE_CLASS)
                 TileService.requestListeningState(appCtx, tileComp)
             }
         }
-    }
-
-    private fun notifIdForNote(noteId: String): Int =
-        88_000 + (abs(noteId.hashCode().toLong()) % 10_000L).toInt()
-
-    fun syncQuickNoteNotification(
-        context: Context,
-        note: QuickNote?,
-        cancelNoteId: String? = null
-    ) {
-        val appCtx = context.applicationContext
-        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-
-        if (note == null || note.isDone || !note.isPinnedToNotification) {
-            val idToCancel = note?.id ?: cancelNoteId
-            if (!idToCancel.isNullOrBlank()) {
-                val notifId = notifIdForNote(idToCancel)
-                runCatching { nm.cancel(notifId) }
-            }
-            return
-        }
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            val granted = ContextCompat.checkSelfPermission(
-                appCtx,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                "Likkho Quick Notes",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                setShowBadge(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
-            nm.createNotificationChannel(ch)
-        }
-
-        val notifId = notifIdForNote(note.id)
-
-        val openIntent = resolveLaunchIntent(appCtx).apply {
-            action = ACTION_QUICK_NOTE
-            putExtra("action", "quick_note")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val openPi = PendingIntent.getActivity(
-            appCtx,
-            notifId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val receiverComponent = ComponentName(appCtx, "com.likkho.diary.QuickNoteReceiver")
-        val doneIntent = Intent(ACTION_DONE).apply {
-            component = receiverComponent
-            putExtra("noteId", note.id)
-            putExtra("notifId", notifId)
-        }
-        val donePi = PendingIntent.getBroadcast(
-            appCtx,
-            notifId + 100_000,
-            doneIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val dismissIntent = Intent(ACTION_DISMISS).apply {
-            component = receiverComponent
-            putExtra("noteId", note.id)
-            putExtra("notifId", notifId)
-        }
-        val dismissPi = PendingIntent.getBroadcast(
-            appCtx,
-            notifId + 200_000,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val itemsToSync = if (note.items.isNotEmpty()) {
-            note.items
-        } else {
-            note.content
-                .split('\n')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .mapIndexed { idx, line ->
-                    QuickNoteChecklistItem(id = "line_$idx", text = line, checked = false)
-                }
-        }
-
-        val safeTitle = note.title.ifBlank { "Quick Note" }
-        val inbox = NotificationCompat.InboxStyle()
-            .setBigContentTitle("📝 $safeTitle")
-
-        val summary = StringBuilder()
-        var doneCount = 0
-        itemsToSync.forEach { item ->
-            if (item.checked) doneCount++
-            val line = if (note.isChecklist) {
-                "${if (item.checked) "☑" else "☐"} ${item.text}"
-            } else {
-                item.text
-            }
-            inbox.addLine(line)
-            if (summary.isNotEmpty()) summary.append(" · ")
-            summary.append(line)
-        }
-        if (note.isChecklist && itemsToSync.isNotEmpty()) {
-            inbox.setSummaryText("$doneCount/${itemsToSync.size} completed")
-        } else {
-            inbox.setSummaryText("Likkho Quick Note")
-        }
-
-        val builder = NotificationCompat.Builder(appCtx, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_agenda)
-            .setContentTitle("📝 $safeTitle")
-            .setContentText(if (summary.isNotEmpty()) summary.toString() else "Quick Note")
-            .setStyle(inbox)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setContentIntent(openPi)
-            .addAction(android.R.drawable.checkbox_on_background, "Done", donePi)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPi)
-
-        runCatching { nm.notify(notifId, builder.build()) }
     }
 
     fun requestPinHomeScreenShortcut(context: Context): Boolean {
@@ -347,8 +162,8 @@ object QuickNoteSystemSync {
 }
 
 /**
- * Native Compose Quick Note Creator & Editor Modal.
- * Syncs saved notes directly with notifications, Home Widget, and Quick Settings Tile.
+ * Native Compose Silent Quick Note Creator & Editor Modal.
+ * Saves privately to encrypted storage with zero OS notifications.
  */
 @Composable
 fun QuickNoteModal(
@@ -363,9 +178,6 @@ fun QuickNoteModal(
 
     var isChecklist by remember(initialNote?.id, initialIsChecklist) {
         mutableStateOf(initialNote?.isChecklist ?: initialIsChecklist)
-    }
-    var isPinnedToNotification by remember(initialNote?.id) {
-        mutableStateOf(initialNote?.isPinnedToNotification ?: true)
     }
 
     var title by remember(initialNote?.id) { mutableStateOf(initialNote?.title ?: "") }
@@ -489,7 +301,7 @@ fun QuickNoteModal(
             isDone = if (isChecklist) finalItems.isNotEmpty() && finalItems.all { it.checked } else false,
             content = finalContent,
             isChecklist = isChecklist,
-            isPinnedToNotification = isPinnedToNotification
+            isPinnedToNotification = false
         )
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onSave(saved)
@@ -498,45 +310,15 @@ fun QuickNoteModal(
     LikkhoHairlineDialog(
         onDismissRequest = onDismiss,
         title = when {
-            initialNote != null -> if (isChecklist) "Edit Checklist" else "Edit Note"
+            initialNote != null -> if (isChecklist) "Edit Checklist" else "Edit Quick Note"
             isChecklist -> "New Checklist"
-            else -> "New Note"
+            else -> "New Quick Note"
         },
         leadingIcon = if (isChecklist) Icons.Outlined.CheckBox else Icons.Outlined.Description,
         maxWidth = 460.dp,
         maxHeight = 640.dp,
         bodyPadding = 16.dp,
         footer = {
-            Row(
-                modifier = Modifier
-                    .height(32.dp)
-                    .background(if (isPinnedToNotification) colors.accent.copy(alpha = 0.10f) else colors.bg)
-                    .border(
-                        LikkhoHairlineBorder,
-                        if (isPinnedToNotification) colors.accent else colors.border,
-                        RectangleShape
-                    )
-                    .clickable { isPinnedToNotification = !isPinnedToNotification }
-                    .padding(horizontal = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = if (isPinnedToNotification) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
-                    contentDescription = null,
-                    tint = if (isPinnedToNotification) colors.accent else colors.muted,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = if (isPinnedToNotification) "Notif On" else "Notif Off",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    color = if (isPinnedToNotification) colors.accent else colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
             Spacer(modifier = Modifier.weight(1f))
             LikkhoDialogOutlineButton(
                 text = "Cancel",
@@ -947,13 +729,12 @@ fun QuickNotesManagerScreen(
         }
     }
 
-    fun persistAndSync(next: List<QuickNote>, targetForNotif: QuickNote?, cancelId: String?, feedback: String?) {
+    fun persistSilently(next: List<QuickNote>, feedback: String?) {
         onNotesUpdated(next)
         scope.launch(Dispatchers.IO) {
             repository.saveQuickNotes(vaultMode, next)
+            QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(context, next)
         }
-        QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(context, next)
-        QuickNoteSystemSync.syncQuickNoteNotification(context, targetForNotif, cancelId)
         if (!feedback.isNullOrBlank()) {
             toastMsg = feedback
         }
@@ -1114,7 +895,7 @@ fun QuickNotesManagerScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Tap + Add above, use the Likkho Home Widget, or add the Quick Note tile in your Android Quick Settings shade.",
+                            text = "Tap + Add above, or use the Quick Note launcher shortcut / Quick Settings tile to capture notes silently.",
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontSize = 12.sp,
                             color = colors.muted,
@@ -1162,15 +943,13 @@ fun QuickNotesManagerScreen(
                                     n.copy(
                                         items = nextItems,
                                         isDone = allDone,
+                                        isPinnedToNotification = false,
                                         updatedAt = System.currentTimeMillis()
                                     )
                                 }
                             }
-                            val target = updated.firstOrNull { it.id == note.id }
-                            persistAndSync(
+                            persistSilently(
                                 next = updated,
-                                targetForNotif = if (target?.isDone == true) null else target,
-                                cancelId = target?.id,
                                 feedback = null
                             )
                         },
@@ -1180,6 +959,7 @@ fun QuickNotesManagerScreen(
                                     val nextDone = !n.isDone
                                     n.copy(
                                         isDone = nextDone,
+                                        isPinnedToNotification = false,
                                         items = n.items.map { it.copy(checked = nextDone) },
                                         updatedAt = System.currentTimeMillis()
                                     )
@@ -1193,30 +973,8 @@ fun QuickNotesManagerScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 "Note restored to active."
                             }
-                            persistAndSync(
+                            persistSilently(
                                 next = updated,
-                                targetForNotif = if (target?.isDone == true) null else target,
-                                cancelId = target?.id,
-                                feedback = msg
-                            )
-                        },
-                        onToggleNotification = {
-                            val updated = notes.map { n ->
-                                if (n.id != note.id) n else n.copy(
-                                    isPinnedToNotification = !n.isPinnedToNotification,
-                                    updatedAt = System.currentTimeMillis()
-                                )
-                            }
-                            val target = updated.firstOrNull { it.id == note.id }
-                            val msg = if (target?.isPinnedToNotification == true) {
-                                "Pinned to Android Notification bar."
-                            } else {
-                                "Removed from Notification bar."
-                            }
-                            persistAndSync(
-                                next = updated,
-                                targetForNotif = if (target?.isPinnedToNotification == true && target.isDone.not()) target else null,
-                                cancelId = target?.id,
                                 feedback = msg
                             )
                         },
@@ -1224,10 +982,8 @@ fun QuickNotesManagerScreen(
                         onDelete = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             val remaining = notes.filterNot { it.id == note.id }
-                            persistAndSync(
+                            persistSilently(
                                 next = remaining,
-                                targetForNotif = null,
-                                cancelId = note.id,
                                 feedback = "Quick Note deleted."
                             )
                         }
@@ -1245,22 +1001,16 @@ fun QuickNotesManagerScreen(
                 editingNote = null
             },
             onSave = { saved ->
-                val exists = notes.any { it.id == saved.id }
+                val cleanSaved = saved.copy(isPinnedToNotification = false)
+                val exists = notes.any { it.id == cleanSaved.id }
                 val nextNotes = if (exists) {
-                    notes.map { if (it.id == saved.id) saved else it }
+                    notes.map { if (it.id == cleanSaved.id) cleanSaved else it }
                 } else {
-                    listOf(saved) + notes
+                    listOf(cleanSaved) + notes
                 }
-                val msg = if (saved.isPinnedToNotification && !saved.isDone) {
-                    "Quick Note saved & posted to Android Notification."
-                } else {
-                    "Quick Note saved."
-                }
-                persistAndSync(
+                persistSilently(
                     next = nextNotes,
-                    targetForNotif = if (saved.isPinnedToNotification && !saved.isDone) saved else null,
-                    cancelId = saved.id,
-                    feedback = msg
+                    feedback = "Quick Note saved."
                 )
                 isCreatingNew = false
                 editingNote = null
@@ -1274,7 +1024,6 @@ private fun QuickNoteCardItem(
     note: QuickNote,
     onToggleChecklistItem: (String) -> Unit,
     onToggleNoteDone: () -> Unit,
-    onToggleNotification: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1328,41 +1077,19 @@ private fun QuickNoteCardItem(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Box(
+                modifier = Modifier
+                    .background(if (note.isDone) colors.emerald.copy(alpha = 0.14f) else colors.accent.copy(alpha = 0.10f))
+                    .border(1.dp, if (note.isDone) colors.emerald.copy(alpha = 0.45f) else colors.accent.copy(alpha = 0.45f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .background(if (note.isDone) colors.emerald.copy(alpha = 0.14f) else colors.accent.copy(alpha = 0.14f))
-                        .border(1.dp, if (note.isDone) colors.emerald.copy(alpha = 0.45f) else colors.accent.copy(alpha = 0.45f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (note.isDone) "COMPLETED" else "ACTIVE",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        color = if (note.isDone) colors.emerald else colors.accent
-                    )
-                }
-
-                if (note.isPinnedToNotification && !note.isDone) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .background(colors.accent.copy(alpha = 0.10f))
-                            .border(1.dp, colors.accent.copy(alpha = 0.35f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Notifications,
-                            contentDescription = "Pinned to notification",
-                            tint = colors.accent,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = if (note.isDone) "COMPLETED" else "PRIVATE",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    color = if (note.isDone) colors.emerald else colors.accent
+                )
             }
         }
 
@@ -1433,56 +1160,29 @@ private fun QuickNoteCardItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .background(if (note.isDone) colors.surface else colors.emerald.copy(alpha = 0.10f))
-                        .border(1.dp, if (note.isDone) colors.border else colors.emerald)
-                        .clickable { onToggleNoteDone() }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = if (note.isDone) colors.text else colors.emerald,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (note.isDone) "Reopen" else "Mark as Done",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = if (note.isDone) colors.text else colors.emerald
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .background(if (note.isPinnedToNotification) colors.accent.copy(alpha = 0.10f) else colors.surface)
-                        .border(1.dp, if (note.isPinnedToNotification) colors.accent else colors.border)
-                        .clickable { onToggleNotification() }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = if (note.isPinnedToNotification) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
-                        contentDescription = null,
-                        tint = if (note.isPinnedToNotification) colors.accent else colors.muted,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = if (note.isPinnedToNotification) "Pinned" else "Pin to Notif",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = if (note.isPinnedToNotification) colors.accent else colors.muted
-                    )
-                }
+            Row(
+                modifier = Modifier
+                    .height(30.dp)
+                    .background(if (note.isDone) colors.surface else colors.emerald.copy(alpha = 0.10f))
+                    .border(1.dp, if (note.isDone) colors.border else colors.emerald)
+                    .clickable { onToggleNoteDone() }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = if (note.isDone) colors.text else colors.emerald,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (note.isDone) "Reopen" else "Mark as Done",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = if (note.isDone) colors.text else colors.emerald
+                )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

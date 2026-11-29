@@ -56,9 +56,11 @@ import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.RecurringTracker
 import com.likkho.diary.nativeapp.model.SavedPasswordItem
 import com.likkho.diary.nativeapp.model.StandaloneReminder
+import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.notifications.ReminderAlarmScheduler
+import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler
 import com.likkho.diary.nativeapp.ui.screens.EverydayShellScreen
 import com.likkho.diary.nativeapp.ui.screens.PasscodeLockScreen
 import com.likkho.diary.nativeapp.ui.screens.QuickNoteModal
@@ -67,6 +69,7 @@ import com.likkho.diary.nativeapp.ui.screens.SecretWritingEditorScreen
 import com.likkho.diary.nativeapp.ui.screens.SecretWritingScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsSubPage
+import com.likkho.diary.nativeapp.ui.screens.TodoModal
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -119,6 +122,7 @@ class NativeMainActivity : FragmentActivity() {
     private var logs by mutableStateOf<List<DiaryLog>>(emptyList())
     private var legacyPrimaryLogsCount by mutableIntStateOf(0)
     private var quickNotes by mutableStateOf<List<QuickNote>>(emptyList())
+    private var todos by mutableStateOf<List<TodoItem>>(emptyList())
     private var trackers by mutableStateOf<List<RecurringTracker>>(emptyList())
     private var reminders by mutableStateOf<List<StandaloneReminder>>(emptyList())
     private var documents by mutableStateOf<List<PersonalDocument>>(emptyList())
@@ -128,9 +132,11 @@ class NativeMainActivity : FragmentActivity() {
     private var editingLog by mutableStateOf<DiaryLog?>(null)
     private var secretEditorStartInEditMode by mutableStateOf(false)
 
-    // Standalone Quick Note Launch Overlay (Widget / QS Tile / Notification / Shortcut)
+    // Standalone Quick Note & To-Do Launch Overlays (Widget / QS Tiles / Shortcuts)
     private var showStandaloneQuickNoteModal by mutableStateOf(false)
     private var openedFromExternalQuickNoteIntent by mutableStateOf(false)
+    private var showStandaloneTodoModal by mutableStateOf(false)
+    private var openedFromExternalTodoIntent by mutableStateOf(false)
 
     // Status & Export Progress Banners
     private var statusBanner by mutableStateOf<String?>(null)
@@ -224,6 +230,7 @@ class NativeMainActivity : FragmentActivity() {
                                     if (currentVaultMode == VaultMode.PRIMARY) {
                                         EverydayShellScreen(
                                             quickNotes = quickNotes,
+                                            todos = todos,
                                             trackers = trackers,
                                             reminders = reminders,
                                             documents = documents,
@@ -240,6 +247,9 @@ class NativeMainActivity : FragmentActivity() {
                                             },
                                             onQuickNotesUpdated = { updatedNotes ->
                                                 quickNotes = updatedNotes
+                                            },
+                                            onTodosUpdated = { updatedTodos ->
+                                                todos = updatedTodos
                                             },
                                             onTrackersUpdated = { updatedTrackers ->
                                                 trackers = updatedTrackers
@@ -408,6 +418,16 @@ class NativeMainActivity : FragmentActivity() {
                             }
                         )
                     }
+
+                    if (showStandaloneTodoModal) {
+                        TodoModal(
+                            initialTodo = null,
+                            onDismiss = { dismissStandaloneTodoModal() },
+                            onSave = { savedTodo ->
+                                saveStandaloneTodo(savedTodo)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -425,9 +445,11 @@ class NativeMainActivity : FragmentActivity() {
                 } else {
                     withContext(Dispatchers.IO) {
                         val primaryNotes = repository.loadQuickNotes(VaultMode.PRIMARY)
-                        QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(this@NativeMainActivity, primaryNotes)
+                        QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this@NativeMainActivity, primaryNotes)
+                        val primaryTodos = repository.pruneExpiredTodos(VaultMode.PRIMARY)
+                        TodoNotificationScheduler.resyncAll(this@NativeMainActivity, primaryTodos)
                     }
-                    checkPendingQuickNoteDoneFromNotification()
+                    checkPendingTodoDoneFromNotification()
                     processPendingActionsIfReady()
                     scheduleNotificationPermissionRequestIfNeeded()
                 }
@@ -450,7 +472,7 @@ class NativeMainActivity : FragmentActivity() {
         applySystemBarsAndFullScreen(isDarkTheme, isFullScreen)
         applyPasscodeSecurityFlags(repository.isAppPasscodeProtectionEnabled())
 
-        checkPendingQuickNoteDoneFromNotification()
+        checkPendingTodoDoneFromNotification()
         if (!isLocked) {
             processPendingActionsIfReady()
         }
@@ -502,7 +524,7 @@ class NativeMainActivity : FragmentActivity() {
     }
 
     private fun scheduleNotificationPermissionRequestIfNeeded() {
-        if (!showStandaloneQuickNoteModal && Build.VERSION.SDK_INT >= 33) {
+        if (!showStandaloneQuickNoteModal && !showStandaloneTodoModal && Build.VERSION.SDK_INT >= 33) {
             mainHandler.postDelayed({
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED
@@ -524,6 +546,7 @@ class NativeMainActivity : FragmentActivity() {
                 logs = hydrated.logs
                 legacyPrimaryLogsCount = 0
                 quickNotes = hydrated.quickNotes
+                todos = hydrated.todos
                 trackers = hydrated.trackers
                 reminders = hydrated.reminders
                 documents = hydrated.documents
@@ -534,9 +557,13 @@ class NativeMainActivity : FragmentActivity() {
             }
 
             withContext(Dispatchers.IO) {
-                QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(
+                QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(
                     this@NativeMainActivity,
                     quickNotes
+                )
+                TodoNotificationScheduler.resyncAll(
+                    this@NativeMainActivity,
+                    todos
                 )
             }
             val syncedReminders = withContext(Dispatchers.IO) {
@@ -547,7 +574,7 @@ class NativeMainActivity : FragmentActivity() {
             }
             reminders = syncedReminders
 
-            checkPendingQuickNoteDoneFromNotification()
+            checkPendingTodoDoneFromNotification()
             processPendingActionsIfReady()
             scheduleNotificationPermissionRequestIfNeeded()
         }
@@ -559,6 +586,9 @@ class NativeMainActivity : FragmentActivity() {
             if (mode == VaultMode.DECOY) repository.getLegacyPrimaryLogsCount() else 0
         }
         val notesDeferred = async(Dispatchers.IO) { repository.loadQuickNotes(mode) }
+        val todosDeferred = async(Dispatchers.IO) {
+            if (mode == VaultMode.PRIMARY) repository.pruneExpiredTodos(VaultMode.PRIMARY) else emptyList()
+        }
         val trackersDeferred = async(Dispatchers.IO) { repository.loadTrackers(mode) }
         val remindersDeferred = async(Dispatchers.IO) { repository.loadReminders(mode) }
         val docsDeferred = async(Dispatchers.IO) { repository.loadDocuments(mode) }
@@ -567,6 +597,7 @@ class NativeMainActivity : FragmentActivity() {
             logs = logsDeferred.await(),
             legacyPrimaryLogsCount = legacyCountDeferred.await(),
             quickNotes = notesDeferred.await(),
+            todos = todosDeferred.await(),
             trackers = trackersDeferred.await(),
             reminders = remindersDeferred.await(),
             documents = docsDeferred.await(),
@@ -587,6 +618,7 @@ class NativeMainActivity : FragmentActivity() {
                 logs = hydrated.logs
                 legacyPrimaryLogsCount = hydrated.legacyPrimaryLogsCount
                 quickNotes = hydrated.quickNotes
+                todos = hydrated.todos
                 trackers = hydrated.trackers
                 reminders = hydrated.reminders
                 documents = hydrated.documents
@@ -600,12 +632,15 @@ class NativeMainActivity : FragmentActivity() {
             }
 
             withContext(Dispatchers.IO) {
-                QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(
+                QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(
                     this@NativeMainActivity,
                     quickNotes
                 )
             }
             if (mode == VaultMode.PRIMARY) {
+                withContext(Dispatchers.IO) {
+                    TodoNotificationScheduler.resyncAll(this@NativeMainActivity, todos)
+                }
                 val syncedReminders = withContext(Dispatchers.IO) {
                     ReminderAlarmScheduler.rescheduleAllPendingAlarms(
                         this@NativeMainActivity,
@@ -625,6 +660,7 @@ class NativeMainActivity : FragmentActivity() {
         logs = emptyList()
         legacyPrimaryLogsCount = 0
         quickNotes = emptyList()
+        todos = emptyList()
         trackers = emptyList()
         reminders = emptyList()
         documents = emptyList()
@@ -637,11 +673,14 @@ class NativeMainActivity : FragmentActivity() {
 
     private fun handleClearAllDataCompleted() {
         cancelAllLoadedReminders()
+        TodoNotificationScheduler.cancelAllActiveNotifications(this, todos)
+        QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this, quickNotes)
         isDarkTheme = false
         isFullScreen = false
         logs = emptyList()
         legacyPrimaryLogsCount = 0
         quickNotes = emptyList()
+        todos = emptyList()
         trackers = emptyList()
         reminders = emptyList()
         documents = emptyList()
@@ -669,7 +708,7 @@ class NativeMainActivity : FragmentActivity() {
     private fun applyRestoredBackupBundle(bundle: VaultBackupBundle) {
         lifecycleScope.launch {
             val (restoredReminders, nextLegacyCount) = withContext(Dispatchers.IO) {
-                QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(
+                QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(
                     this@NativeMainActivity,
                     bundle.quickNotes
                 )
@@ -834,6 +873,18 @@ class NativeMainActivity : FragmentActivity() {
         ) {
             openedFromExternalQuickNoteIntent = true
             showStandaloneQuickNoteModal = true
+            showStandaloneTodoModal = false
+            clearIntentAction(incoming)
+            return
+        }
+
+        if ("todo" == extraAction ||
+            TodoNotificationScheduler.ACTION_TODO == action ||
+            "todo" == dataUri?.getQueryParameter("action")
+        ) {
+            openedFromExternalTodoIntent = true
+            showStandaloneTodoModal = true
+            showStandaloneQuickNoteModal = false
             clearIntentAction(incoming)
             return
         }
@@ -990,17 +1041,16 @@ class NativeMainActivity : FragmentActivity() {
                         updatedAt = now,
                         isDone = false,
                         isChecklist = false,
-                        isPinnedToNotification = true
+                        isPinnedToNotification = false
                     )
                     val nextNotes = withContext(Dispatchers.IO) {
                         val updated = listOf(newNote) + repository.loadQuickNotes(VaultMode.PRIMARY)
                         repository.saveQuickNotes(VaultMode.PRIMARY, updated)
-                        QuickNoteSystemSync.syncQuickNoteNotification(this@NativeMainActivity, newNote)
-                        QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(this@NativeMainActivity, updated)
+                        QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this@NativeMainActivity, updated)
                         updated
                     }
                     quickNotes = nextNotes
-                    statusBanner = "Saved shared note \"${newNote.title}\"."
+                    statusBanner = "Saved shared quick note \"${newNote.title}\"."
                 }
                 return
             }
@@ -1059,7 +1109,7 @@ class NativeMainActivity : FragmentActivity() {
         if (pendingNewDiaryIntent) {
             pendingNewDiaryIntent = false
             if (currentVaultMode == VaultMode.PRIMARY) {
-                showStandaloneQuickNoteModal = true
+                showStandaloneTodoModal = true
             } else {
                 editingLog = null
                 secretEditorStartInEditMode = true
@@ -1071,15 +1121,13 @@ class NativeMainActivity : FragmentActivity() {
     private fun saveStandaloneQuickNote(note: QuickNote) {
         val targetMode = if (isLocked) VaultMode.PRIMARY else currentVaultMode
         val shouldMinimize = openedFromExternalQuickNoteIntent
+        val cleanNote = note.copy(isPinnedToNotification = false)
         lifecycleScope.launch {
             val nextNotes = withContext(Dispatchers.IO) {
                 val existing = repository.loadQuickNotes(targetMode)
-                val updated = listOf(note) + existing.filterNot { it.id == note.id }
+                val updated = listOf(cleanNote) + existing.filterNot { it.id == cleanNote.id }
                 repository.saveQuickNotes(targetMode, updated)
-                if (note.isPinnedToNotification) {
-                    QuickNoteSystemSync.syncQuickNoteNotification(this@NativeMainActivity, note)
-                }
-                QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(this@NativeMainActivity, updated)
+                QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this@NativeMainActivity, updated)
                 updated
             }
             if (!isLocked && targetMode == currentVaultMode) {
@@ -1089,11 +1137,11 @@ class NativeMainActivity : FragmentActivity() {
             openedFromExternalQuickNoteIntent = false
             Toast.makeText(
                 this@NativeMainActivity,
-                "Quick Note saved to notification",
+                "Quick Note saved silently",
                 Toast.LENGTH_SHORT
             ).show()
             if (shouldMinimize) {
-                minimizeQuickNoteHost()
+                minimizeModalHost()
             }
         }
     }
@@ -1103,11 +1151,49 @@ class NativeMainActivity : FragmentActivity() {
         showStandaloneQuickNoteModal = false
         openedFromExternalQuickNoteIntent = false
         if (shouldMinimize) {
-            minimizeQuickNoteHost()
+            minimizeModalHost()
         }
     }
 
-    private fun minimizeQuickNoteHost() {
+    private fun saveStandaloneTodo(todo: TodoItem) {
+        val shouldMinimize = openedFromExternalTodoIntent
+        lifecycleScope.launch {
+            val nextTodos = withContext(Dispatchers.IO) {
+                val updated = repository.upsertTodo(VaultMode.PRIMARY, todo)
+                TodoNotificationScheduler.resyncAll(this@NativeMainActivity, updated)
+                updated
+            }
+            if (!isLocked && currentVaultMode == VaultMode.PRIMARY) {
+                todos = nextTodos
+            }
+            showStandaloneTodoModal = false
+            openedFromExternalTodoIntent = false
+            val toastLabel = if (todo.isPinnedToNotification || todo.dueAtMs != null) {
+                "To-Do saved & scheduled"
+            } else {
+                "To-Do saved"
+            }
+            Toast.makeText(
+                this@NativeMainActivity,
+                toastLabel,
+                Toast.LENGTH_SHORT
+            ).show()
+            if (shouldMinimize) {
+                minimizeModalHost()
+            }
+        }
+    }
+
+    private fun dismissStandaloneTodoModal() {
+        val shouldMinimize = openedFromExternalTodoIntent
+        showStandaloneTodoModal = false
+        openedFromExternalTodoIntent = false
+        if (shouldMinimize) {
+            minimizeModalHost()
+        }
+    }
+
+    private fun minimizeModalHost() {
         clearNativeSelection()
         hideSoftKeyboard()
         if (!moveTaskToBack(true)) {
@@ -1115,63 +1201,48 @@ class NativeMainActivity : FragmentActivity() {
         }
     }
 
-    fun onQuickNoteMarkedDone(noteId: String) {
-        if (noteId.isBlank()) return
+    fun onTodoMarkedDone(todoId: String) {
+        if (todoId.isBlank()) return
         mainHandler.post {
             lifecycleScope.launch {
                 val updatedPrimary = withContext(Dispatchers.IO) {
-                    val notes = repository.loadQuickNotes(VaultMode.PRIMARY)
-                    val target = notes.firstOrNull { it.id == noteId } ?: return@withContext null
-                    val nextList = notes.map {
-                        if (it.id == noteId) it.copy(isDone = true, updatedAt = System.currentTimeMillis()) else it
-                    }
-                    repository.saveQuickNotes(VaultMode.PRIMARY, nextList)
-                    QuickNoteSystemSync.syncQuickNoteNotification(
-                        this@NativeMainActivity,
-                        target.copy(isDone = true),
-                        cancelNoteId = noteId
+                    val existing = repository.loadTodos(VaultMode.PRIMARY)
+                    val target = existing.firstOrNull { it.id == todoId } ?: return@withContext null
+                    val now = System.currentTimeMillis()
+                    val nextTodo = target.copy(
+                        isCompleted = true,
+                        completedAt = now,
+                        isPinnedToNotification = false,
+                        items = target.items.map { it.copy(checked = true) },
+                        updatedAt = now
                     )
-                    QuickNoteSystemSync.syncActiveNoteToHomeWidgetAndTile(this@NativeMainActivity, nextList)
-                    nextList
+                    val updated = repository.upsertTodo(VaultMode.PRIMARY, nextTodo)
+                    TodoNotificationScheduler.cancelAllForTodo(this@NativeMainActivity, todoId)
+                    TodoNotificationScheduler.syncWidgetAndTile(this@NativeMainActivity, updated)
+                    updated
                 }
                 if (!isLocked && currentVaultMode == VaultMode.PRIMARY && updatedPrimary != null) {
-                    quickNotes = updatedPrimary
-                } else if (!isLocked && currentVaultMode == VaultMode.DECOY) {
-                    val updatedDecoy = withContext(Dispatchers.IO) {
-                        val notes = repository.loadQuickNotes(VaultMode.DECOY)
-                        val target = notes.firstOrNull { it.id == noteId } ?: return@withContext null
-                        val nextList = notes.map {
-                            if (it.id == noteId) it.copy(isDone = true, updatedAt = System.currentTimeMillis()) else it
-                        }
-                        repository.saveQuickNotes(VaultMode.DECOY, nextList)
-                        QuickNoteSystemSync.syncQuickNoteNotification(
-                            this@NativeMainActivity,
-                            target.copy(isDone = true),
-                            cancelNoteId = noteId
-                        )
-                        nextList
-                    }
-                    if (updatedDecoy != null) quickNotes = updatedDecoy
+                    todos = updatedPrimary
                 }
             }
         }
     }
 
-    private fun checkPendingQuickNoteDoneFromNotification() {
+    private fun checkPendingTodoDoneFromNotification() {
         val prefs = getSharedPreferences("likkho_saf_prefs", Context.MODE_PRIVATE)
         val pendingIds = LinkedHashSet<String>()
-        prefs.getStringSet("pending_done_quick_note_ids", null)?.let { set ->
+        prefs.getStringSet("pending_done_todo_ids", null)?.let { set ->
             set.filterTo(pendingIds) { it.isNotBlank() }
         }
-        prefs.getString("pending_done_quick_note_id", null)?.takeIf { it.isNotBlank() }?.let {
+        prefs.getString("pending_done_todo_id", null)?.takeIf { it.isNotBlank() }?.let {
             pendingIds.add(it)
         }
         if (pendingIds.isNotEmpty()) {
             prefs.edit()
-                .remove("pending_done_quick_note_ids")
-                .remove("pending_done_quick_note_id")
+                .remove("pending_done_todo_ids")
+                .remove("pending_done_todo_id")
                 .apply()
-            pendingIds.forEach { onQuickNoteMarkedDone(it) }
+            pendingIds.forEach { onTodoMarkedDone(it) }
         }
     }
 
@@ -1319,6 +1390,7 @@ class NativeMainActivity : FragmentActivity() {
         val logs: List<DiaryLog>,
         val legacyPrimaryLogsCount: Int,
         val quickNotes: List<QuickNote>,
+        val todos: List<TodoItem>,
         val trackers: List<RecurringTracker>,
         val reminders: List<StandaloneReminder>,
         val documents: List<PersonalDocument>,

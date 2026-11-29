@@ -812,9 +812,11 @@ private fun ReminderCardItem(
                 }
             }
 
-            // Date, Status & Repeat Metadata Row
+            // Date, Status, Repeat & Linked Habit Metadata Row
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -882,6 +884,23 @@ private fun ReminderCardItem(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 9.sp,
                             color = colors.accent
+                        )
+                    }
+                }
+
+                if (!reminder.linkedTrackerId.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .background(colors.emerald.copy(alpha = 0.08f))
+                            .border(LikkhoHairlineBorder, colors.emerald.copy(alpha = 0.45f), RectangleShape)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "HABIT",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = colors.emerald
                         )
                     }
                 }
@@ -1135,7 +1154,8 @@ private fun ReminderEditorDialog(
                         isCompleted = markCompleted,
                         completedAt = if (markCompleted) initialReminder?.completedAt ?: now else null,
                         createdAt = initialReminder?.createdAt ?: now,
-                        updatedAt = now
+                        updatedAt = now,
+                        linkedTrackerId = initialReminder?.linkedTrackerId
                     )
                     onSave(model)
                 }
