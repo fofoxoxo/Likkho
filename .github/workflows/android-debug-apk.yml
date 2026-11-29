@@ -169,11 +169,11 @@ jobs:
           cat << 'EOF' > android/app/src/main/res/values/likkho_strings.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="quick_note_short_label">Quick Note</string>
-              <string name="quick_note_long_label">Silent Quick Note</string>
-              <string name="new_todo_short_label">New To-Do</string>
-              <string name="new_todo_long_label">Create New To-Do</string>
-              <string name="widget_description">Active To-Do &amp; one-tap To-Do / Quick Note capture</string>
+              <string name="quick_note_short_label">Quick Notes</string>
+              <string name="quick_note_long_label">Quick Notes</string>
+              <string name="new_todo_short_label">To-Dos</string>
+              <string name="new_todo_long_label">To-Dos</string>
+              <string name="widget_description">Active To-Do &amp; one-tap To-Dos / Quick Notes capture</string>
           </resources>
           EOF
 
@@ -292,7 +292,7 @@ jobs:
                       android:gravity="center"
                       android:paddingStart="10dp"
                       android:paddingEnd="10dp"
-                      android:text="+ Quick Note"
+                      android:text="+ Quick Notes"
                       android:textColor="#202122"
                       android:textSize="11sp"
                       android:textStyle="bold" />
@@ -323,7 +323,7 @@ jobs:
                   android:layout_marginTop="2dp"
                   android:ellipsize="end"
                   android:maxLines="2"
-                  android:text="Tap + To-Do to create or pin a task"
+                  android:text="Tap + To-Do to add or pin a to-do"
                   android:textColor="#54595D"
                   android:textSize="11sp" />
           </LinearLayout>
@@ -386,7 +386,7 @@ jobs:
 
           # Register ReminderReceiver, TodoReceiver, LikkhoWidgetProvider, LikkhoQuickNoteTileService and LikkhoTodoTileService inside <application>
           if ! grep -q "LikkhoWidgetProvider" "$MANIFEST"; then
-            sed -i 's/<\/application>/    <receiver android:name=".ReminderReceiver" android:exported="false">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" \/>\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>\n                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" \/>\n            <\/intent-filter>\n        <\/receiver>\n        <receiver android:name=".TodoReceiver" android:exported="false">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" \/>\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>\n            <\/intent-filter>\n        <\/receiver>\n        <receiver android:name=".LikkhoWidgetProvider" android:exported="true" android:label="Likkho To-Do \&amp; Quick Note">\n            <intent-filter>\n                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" \/>\n            <\/intent-filter>\n            <meta-data android:name="android.appwidget.provider" android:resource="@xml\/likkho_widget_info" \/>\n        <\/receiver>\n        <service android:name=".LikkhoQuickNoteTileService" android:label="Quick Note" android:icon="@android:drawable\/ic_menu_edit" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">\n            <intent-filter>\n                <action android:name="android.service.quicksettings.action.QS_TILE" \/>\n            <\/intent-filter>\n        <\/service>\n        <service android:name=".LikkhoTodoTileService" android:label="New To-Do" android:icon="@android:drawable\/ic_input_add" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">\n            <intent-filter>\n                <action android:name="android.service.quicksettings.action.QS_TILE" \/>\n            <\/intent-filter>\n        <\/service>\n    <\/application>/' "$MANIFEST"
+            sed -i 's/<\/application>/    <receiver android:name=".ReminderReceiver" android:exported="false">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" \/>\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>\n                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" \/>\n            <\/intent-filter>\n        <\/receiver>\n        <receiver android:name=".TodoReceiver" android:exported="false">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" \/>\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>\n            <\/intent-filter>\n        <\/receiver>\n        <receiver android:name=".LikkhoWidgetProvider" android:exported="true" android:label="Likkho To-Dos \&amp; Quick Notes">\n            <intent-filter>\n                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" \/>\n            <\/intent-filter>\n            <meta-data android:name="android.appwidget.provider" android:resource="@xml\/likkho_widget_info" \/>\n        <\/receiver>\n        <service android:name=".LikkhoQuickNoteTileService" android:label="Quick Notes" android:icon="@android:drawable\/ic_menu_edit" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">\n            <intent-filter>\n                <action android:name="android.service.quicksettings.action.QS_TILE" \/>\n            <\/intent-filter>\n        <\/service>\n        <service android:name=".LikkhoTodoTileService" android:label="To-Dos" android:icon="@android:drawable\/ic_input_add" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">\n            <intent-filter>\n                <action android:name="android.service.quicksettings.action.QS_TILE" \/>\n            <\/intent-filter>\n        <\/service>\n    <\/application>/' "$MANIFEST"
           fi
 
           # Set Likkho launcher icon (white background with black "Likkho" text) in density-specific mipmap folders only
@@ -485,7 +485,7 @@ jobs:
 
                   if (title == null || title.trim().isEmpty()) {
                       views.setTextViewText(R.id.widget_note_title, "No active to-dos");
-                      views.setTextViewText(R.id.widget_note_body, "Tap + To-Do to create or pin a task");
+                      views.setTextViewText(R.id.widget_note_body, "Tap + To-Do to add or pin a to-do");
                   } else {
                       views.setTextViewText(R.id.widget_note_title, title.trim());
                       views.setTextViewText(
@@ -550,7 +550,7 @@ jobs:
                   Tile tile = getQsTile();
                   if (tile != null) {
                       tile.setState(Tile.STATE_ACTIVE);
-                      tile.setLabel("Quick Note");
+                      tile.setLabel("Quick Notes");
                       tile.updateTile();
                   }
               }
@@ -603,7 +603,7 @@ jobs:
                   Tile tile = getQsTile();
                   if (tile != null) {
                       tile.setState(Tile.STATE_ACTIVE);
-                      tile.setLabel("New To-Do");
+                      tile.setLabel("To-Dos");
                       tile.updateTile();
                   }
               }
@@ -722,13 +722,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
         with:
           tag_name: v4.0.0
-          name: "Likkho v4.0.0 — Dual-Space Habit Hub & Private Media Vault"
+          name: "Likkho v4.0.0 — Dual-Space Quick Notes & Private Media Vault"
           body: |
             ## Likkho v4.0.0 Release Notes
 
             ### Highlights:
-            - **Main Space 2-Tab Shell (`Habits` | `Vault`):** Unified Habit Hub (`Today`, `Habits` with Build/Quit/Hisaab streaks & calendar matrix, `To-Dos` with auto-retention, and `Alarms`) alongside unified `Documents | Passwords` vault.
-            - **Hidden Quick Notes & Strict Notification Policy:** Long-press `"Likkho"` in the top header for 5 seconds to open silent Quick Notes; dedicated `Quick Note` vs `New To-Do` app shortcuts, widget actions, and Quick Settings tiles.
+            - **Main Space 2-Tab Shell (`Quick Notes` | `Vault`):** Clean, silent plain Quick Notes (no checklists, checkboxes, or notifications) alongside unified `Documents | Passwords` vault and header `To-Dos` drawer with auto-retention.
+            - **Separate `Quick Notes` & `To-Dos` Shortcuts & Tiles:** Dedicated `Quick Notes` launcher shortcut and Quick Settings tile, plus a separate `To-Dos` shortcut, widget, and Quick Settings tile.
             - **Second Space Encrypted Text & `.nomedia` Media Vault:** Segmented `Writing & Text` (Reflections + AES-256-GCM Encrypted Text notes/files) and `Media Vault` (non-destructive Photos, Videos, and Audio with cached thumbnails, pinch-zoom viewer, native `VideoView` player, and inline audio playback).
             - **Hybrid Envelope Encryption (`LKSTRM03`) & Stealth Storage (`.lk_store`):** 1-tap App-Managed encrypted backups with optional instant post-backup Personal Encryption Key re-keying, full backward compatibility (`LKSTRM02`/`LKSTRM01`/`WIKILOG_VAULT_V1`), and clean Dual-Vault isolation.
 

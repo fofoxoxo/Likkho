@@ -233,8 +233,6 @@ class NativeMainActivity : FragmentActivity() {
                                         EverydayShellScreen(
                                             quickNotes = quickNotes,
                                             todos = todos,
-                                            trackers = trackers,
-                                            reminders = reminders,
                                             documents = documents,
                                             savedPasswords = savedPasswords,
                                             repository = repository,
@@ -252,12 +250,6 @@ class NativeMainActivity : FragmentActivity() {
                                             },
                                             onTodosUpdated = { updatedTodos ->
                                                 todos = updatedTodos
-                                            },
-                                            onTrackersUpdated = { updatedTrackers ->
-                                                trackers = updatedTrackers
-                                            },
-                                            onRemindersUpdated = { updatedReminders ->
-                                                reminders = updatedReminders
                                             },
                                             onDocumentsUpdated = { updatedDocuments ->
                                                 documents = updatedDocuments

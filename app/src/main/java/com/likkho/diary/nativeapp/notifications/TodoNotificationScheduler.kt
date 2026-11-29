@@ -87,11 +87,6 @@ object TodoNotificationScheduler {
         } else {
             title = chosen.title.ifBlank { "To-Do" }.trim()
             summary = when {
-                chosen.isChecklist && chosen.items.isNotEmpty() -> {
-                    val pending = chosen.items.filter { !it.checked }.map { "☐ ${it.text}" }
-                    val done = chosen.items.filter { it.checked }.map { "☑ ${it.text}" }
-                    (pending + done).joinToString(" · ")
-                }
                 chosen.content.isNotBlank() -> chosen.content.replace(Regex("\\s+"), " ").trim()
                 chosen.items.isNotEmpty() -> chosen.items.joinToString(" · ") { it.text }
                 else -> "Active to-do"
@@ -221,23 +216,13 @@ object TodoNotificationScheduler {
         val inbox = NotificationCompat.InboxStyle().setBigContentTitle(safeTitle)
 
         val summary = StringBuilder()
-        var doneCount = 0
         itemsToSync.forEach { item ->
-            if (item.checked) doneCount++
-            val line = if (todo.isChecklist) {
-                "${if (item.checked) "☑" else "☐"} ${item.text}"
-            } else {
-                item.text
-            }
+            val line = item.text
             inbox.addLine(line)
             if (summary.isNotEmpty()) summary.append(" · ")
             summary.append(line)
         }
-        if (todo.isChecklist && itemsToSync.isNotEmpty()) {
-            inbox.setSummaryText("$doneCount/${itemsToSync.size} completed")
-        } else {
-            inbox.setSummaryText("Likkho To-Do")
-        }
+        inbox.setSummaryText("Likkho To-Dos")
 
         val builder = NotificationCompat.Builder(appCtx, CHANNEL_PINNED_ID)
             .setSmallIcon(android.R.drawable.ic_menu_agenda)
@@ -267,11 +252,8 @@ object TodoNotificationScheduler {
         val effectiveTrigger = maxOf(targetMs, System.currentTimeMillis() + 1500L)
         val reqCode = requestCodeForDueTodo(todo.id)
         val body = when {
-            todo.isChecklist && todo.items.isNotEmpty() -> {
-                val pending = todo.items.count { !it.checked }
-                "$pending remaining item${if (pending == 1) "" else "s"}"
-            }
             todo.content.isNotBlank() -> todo.content.replace(Regex("\\s+"), " ").trim().take(160)
+            todo.items.isNotEmpty() -> todo.items.joinToString(" · ") { it.text }.take(160)
             else -> "To-Do is due"
         }
 
@@ -375,8 +357,8 @@ object TodoNotificationScheduler {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             val pinInfo = ShortcutInfo.Builder(context, "shortcut_new_todo")
-                .setShortLabel("New To-Do")
-                .setLongLabel("Create Likkho To-Do")
+                .setShortLabel("To-Dos")
+                .setLongLabel("To-Dos")
                 .setIcon(Icon.createWithResource(context, android.R.drawable.ic_input_add))
                 .setIntent(launchIntent)
                 .build()

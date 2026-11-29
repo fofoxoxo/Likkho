@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
@@ -41,7 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -51,7 +47,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,21 +66,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class NotesFilter(val label: String) {
-    ALL("All"),
-    ACTIVE("Active"),
-    CHECKLISTS("Checklists"),
-    DONE("Done")
-}
-
 /**
- * Hidden Quick Notes Vault (unlocked by holding "Likkho" for 5 seconds in Main Space).
+ * Main Space Tab 1 — Quick Notes (`VaultMode.PRIMARY`).
  *
+ * - Pure, silent Quick Notes (zero checklists, zero checkboxes, zero to-dos, zero notifications)
  * - Live search filtering
- * - Filter chips (`All`, `Active`, `Checklists`, `Done`)
- * - Interactive 1-tap checklist item toggle
- * - Strictly silent: Quick Notes never trigger or pin OS notifications
- * - Rectangular `+ Note` & `+ Checklist` creation actions
+ * - Rectangular `+ Note` creation action & Home-Screen shortcut pinning (`Quick Notes`)
  */
 @Composable
 fun NotesTabScreen(
@@ -101,19 +87,18 @@ fun NotesTabScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    var selectedFilter by remember { mutableStateOf(NotesFilter.ALL) }
-    var creatingIsChecklist by remember { mutableStateOf<Boolean?>(null) }
+    var isCreatingNote by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<QuickNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
     BackHandler(
-        enabled = creatingIsChecklist != null || editingNote != null || pendingDeleteNote != null
+        enabled = isCreatingNote || editingNote != null || pendingDeleteNote != null
     ) {
         when {
             pendingDeleteNote != null -> pendingDeleteNote = null
-            creatingIsChecklist != null || editingNote != null -> {
-                creatingIsChecklist = null
+            isCreatingNote || editingNote != null -> {
+                isCreatingNote = false
                 editingNote = null
             }
         }
@@ -140,39 +125,16 @@ fun NotesTabScreen(
         }
     }
 
-    val counts = remember(notes) {
-        val active = notes.count { !it.isDone }
-        val checklists = notes.count { it.isChecklist }
-        val done = notes.count { it.isDone }
-        mapOf(
-            NotesFilter.ALL to notes.size,
-            NotesFilter.ACTIVE to active,
-            NotesFilter.CHECKLISTS to checklists,
-            NotesFilter.DONE to done
-        )
-    }
-
-    val filteredNotes = remember(notes, searchQuery, selectedFilter) {
+    val filteredNotes = remember(notes, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.getDefault())
         notes
             .filter { note ->
-                val matchesFilter = when (selectedFilter) {
-                    NotesFilter.ALL -> true
-                    NotesFilter.ACTIVE -> !note.isDone
-                    NotesFilter.CHECKLISTS -> note.isChecklist
-                    NotesFilter.DONE -> note.isDone
-                }
-                if (!matchesFilter) return@filter false
                 if (q.isEmpty()) return@filter true
-
                 note.title.lowercase(Locale.getDefault()).contains(q) ||
                     note.content.lowercase(Locale.getDefault()).contains(q) ||
                     note.items.any { it.text.lowercase(Locale.getDefault()).contains(q) }
             }
-            .sortedWith(
-                compareBy<QuickNote> { it.isDone }
-                    .thenByDescending { maxOf(it.updatedAt, it.createdAt) }
-            )
+            .sortedByDescending { maxOf(it.updatedAt, it.createdAt) }
     }
 
     Box(
@@ -181,54 +143,6 @@ fun NotesTabScreen(
             .background(colors.bg)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Filter Pills Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                NotesFilter.entries.forEach { filter ->
-                    val selected = selectedFilter == filter
-                    val count = counts[filter] ?: 0
-                    Row(
-                        modifier = Modifier
-                            .height(30.dp)
-                            .background(if (selected) colors.accent else colors.bg)
-                            .border(
-                                LikkhoHairlineBorder,
-                                if (selected) colors.accentHover else colors.border,
-                                RectangleShape
-                            )
-                            .clickable { selectedFilter = filter }
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = filter.label,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            fontSize = 11.sp,
-                            color = if (selected) Color.White else colors.text
-                        )
-                        Text(
-                            text = "$count",
-                            style = TextStyle(
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontSize = 10.sp,
-                                color = if (selected) Color.White.copy(alpha = 0.9f) else colors.muted,
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
             if (!feedbackBanner.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
@@ -258,16 +172,13 @@ fun NotesTabScreen(
 
             if (filteredNotes.isEmpty()) {
                 NotesEmptyState(
-                    hasNotes = notes.isNotEmpty(),
                     hasSearchQuery = searchQuery.trim().isNotEmpty(),
                     searchQuery = searchQuery,
-                    filterLabel = selectedFilter.label,
-                    onCreateNote = { creatingIsChecklist = false },
-                    onCreateChecklist = { creatingIsChecklist = true },
+                    onCreateNote = { isCreatingNote = true },
                     onPinShortcut = {
                         val pinned = QuickNoteSystemSync.requestPinHomeScreenShortcut(context)
                         feedbackBanner = if (pinned) {
-                            "Quick Note shortcut requested."
+                            "Quick Notes shortcut requested."
                         } else {
                             "Shortcut pinning is not supported on this launcher."
                         }
@@ -295,52 +206,6 @@ fun NotesTabScreen(
                     ) { note ->
                         EverydayNoteCard(
                             note = note,
-                            onToggleChecklistItem = { itemId ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val updated = notes.map { n ->
-                                    if (n.id != note.id) n else {
-                                        val nextItems = n.items.map { item ->
-                                            if (item.id == itemId) item.copy(checked = !item.checked) else item
-                                        }
-                                        val allDone = nextItems.isNotEmpty() && nextItems.all { it.checked }
-                                        n.copy(
-                                            items = nextItems,
-                                            isDone = allDone,
-                                            isPinnedToNotification = false,
-                                            updatedAt = System.currentTimeMillis()
-                                        )
-                                    }
-                                }
-                                persistSilently(
-                                    nextNotes = updated,
-                                    feedback = null
-                                )
-                            },
-                            onToggleDone = {
-                                val updated = notes.map { n ->
-                                    if (n.id != note.id) n else {
-                                        val nextDone = !n.isDone
-                                        n.copy(
-                                            isDone = nextDone,
-                                            isPinnedToNotification = false,
-                                            items = n.items.map { it.copy(checked = nextDone) },
-                                            updatedAt = System.currentTimeMillis()
-                                        )
-                                    }
-                                }
-                                val target = updated.firstOrNull { it.id == note.id }
-                                val msg = if (target?.isDone == true) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    "Marked as completed."
-                                } else {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    "Restored to active."
-                                }
-                                persistSilently(
-                                    nextNotes = updated,
-                                    feedback = msg
-                                )
-                            },
                             onEdit = { editingNote = note },
                             onDelete = { pendingDeleteNote = note }
                         )
@@ -349,78 +214,50 @@ fun NotesTabScreen(
             }
         }
 
-        // Bottom-Right Floating Action Buttons (+ Checklist & + Note)
+        // Bottom-Right Floating Action Button (+ Note)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(end = 16.dp, bottom = 16.dp)
+                .height(44.dp)
+                .shadow(4.dp, RectangleShape)
+                .background(colors.accent)
+                .border(LikkhoHairlineBorder, colors.accentHover, RectangleShape)
+                .clickable { isCreatingNote = true }
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .height(44.dp)
-                    .shadow(4.dp, RectangleShape)
-                    .background(colors.surface)
-                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                    .clickable { creatingIsChecklist = true }
-                    .padding(horizontal = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CheckBox,
-                    contentDescription = "New Checklist",
-                    tint = colors.accent,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Checklist",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                    color = colors.text
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .height(44.dp)
-                    .shadow(4.dp, RectangleShape)
-                    .background(colors.accent)
-                    .border(LikkhoHairlineBorder, colors.accentHover, RectangleShape)
-                    .clickable { creatingIsChecklist = false }
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = "New Note",
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp)
-                )
-                Text(
-                    text = "Note",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    color = Color.White
-                )
-            }
+            Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = "New Quick Note",
+                tint = Color.White,
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = "Note",
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                color = Color.White
+            )
         }
     }
 
-    if (creatingIsChecklist != null || editingNote != null) {
+    if (isCreatingNote || editingNote != null) {
         QuickNoteModal(
             initialNote = editingNote,
-            initialIsChecklist = creatingIsChecklist ?: false,
             onDismiss = {
-                creatingIsChecklist = null
+                isCreatingNote = false
                 editingNote = null
             },
             onSave = { saved ->
-                val cleanSaved = saved.copy(isPinnedToNotification = false)
+                val cleanSaved = saved.copy(
+                    isChecklist = false,
+                    items = emptyList(),
+                    isDone = false,
+                    isPinnedToNotification = false
+                )
                 val exists = notes.any { it.id == cleanSaved.id }
                 val nextNotes = if (exists) {
                     notes.map { if (it.id == cleanSaved.id) cleanSaved else it }
@@ -431,7 +268,7 @@ fun NotesTabScreen(
                     nextNotes = nextNotes,
                     feedback = "Quick Note saved."
                 )
-                creatingIsChecklist = null
+                isCreatingNote = false
                 editingNote = null
             }
         )
@@ -480,8 +317,6 @@ fun NotesTabScreen(
 @Composable
 private fun EverydayNoteCard(
     note: QuickNote,
-    onToggleChecklistItem: (String) -> Unit,
-    onToggleDone: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -490,18 +325,21 @@ private fun EverydayNoteCard(
     val formattedStamp = remember(stampMs) {
         SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(stampMs))
     }
+    val bodyText = remember(note.id, note.content, note.items) {
+        note.content
+            .ifBlank { note.items.joinToString("\n") { it.text } }
+            .ifBlank { "Empty note" }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (note.isDone) 0.76f else 1f)
-            .background(if (note.isDone) colors.surface else colors.bg)
+            .background(colors.bg)
             .border(LikkhoHairlineBorder, colors.border, RectangleShape)
             .clickable { onEdit() }
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -513,9 +351,9 @@ private fun EverydayNoteCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = if (note.isChecklist) Icons.Outlined.CheckBox else Icons.Outlined.Description,
+                        imageVector = Icons.Outlined.Description,
                         contentDescription = null,
-                        tint = if (note.isDone) colors.muted else colors.accent,
+                        tint = colors.accent,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
@@ -523,169 +361,24 @@ private fun EverydayNoteCard(
                         fontFamily = LikkhoFontFamilies.Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
-                        color = if (note.isDone) colors.muted else colors.text,
-                        textDecoration = if (note.isDone) TextDecoration.LineThrough else TextDecoration.None,
+                        color = colors.text,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = formattedStamp,
-                        style = TextStyle(
-                            fontFamily = LikkhoFontFamilies.Mono,
-                            fontSize = 10.sp,
-                            color = colors.muted,
-                            fontFeatureSettings = "tnum"
-                        )
+                Text(
+                    text = formattedStamp,
+                    style = TextStyle(
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontSize = 10.sp,
+                        color = colors.muted,
+                        fontFeatureSettings = "tnum"
                     )
-                    if (note.isChecklist && note.items.isNotEmpty()) {
-                        val doneItems = note.items.count { it.checked }
-                        Text(
-                            text = "• $doneItems/${note.items.size}",
-                            style = TextStyle(
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (doneItems == note.items.size) colors.emerald else colors.accent,
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
-                    }
-                }
+                )
             }
 
             Spacer(modifier = Modifier.width(8.dp))
-
-            Box(
-                modifier = Modifier
-                    .background(
-                        if (note.isDone) colors.emerald.copy(alpha = 0.12f)
-                        else colors.accent.copy(alpha = 0.10f)
-                    )
-                    .border(
-                        LikkhoHairlineBorder,
-                        if (note.isDone) colors.emerald.copy(alpha = 0.45f)
-                        else colors.accent.copy(alpha = 0.45f),
-                        RectangleShape
-                    )
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = if (note.isDone) "DONE" else if (note.isChecklist) "LIST" else "NOTE",
-                    fontFamily = LikkhoFontFamilies.Mono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 9.sp,
-                    color = if (note.isDone) colors.emerald else colors.accent
-                )
-            }
-        }
-
-        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-        // Body / Checklist
-        if (note.isChecklist && note.items.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                note.items.forEach { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleChecklistItem(item.id) }
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .background(if (item.checked) colors.emerald else colors.bg)
-                                .border(
-                                    LikkhoHairlineBorder,
-                                    if (item.checked) colors.emerald else colors.border,
-                                    RectangleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (item.checked) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = item.text,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 13.sp,
-                            fontWeight = if (item.checked) FontWeight.Normal else FontWeight.Medium,
-                            color = if (item.checked) colors.muted else colors.text,
-                            textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None
-                        )
-                    }
-                }
-            }
-        } else {
-            val bodyText = note.content.ifBlank {
-                note.items.joinToString("\n") { it.text }
-            }.ifBlank { "Empty note" }
-            Text(
-                text = bodyText,
-                fontFamily = LikkhoFontFamilies.Sans,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = colors.text,
-                maxLines = 8,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface)
-                    .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-                    .padding(10.dp)
-            )
-        }
-
-        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-        // Action Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier
-                    .height(30.dp)
-                    .background(if (note.isDone) colors.surface else colors.emerald.copy(alpha = 0.10f))
-                    .border(
-                        LikkhoHairlineBorder,
-                        if (note.isDone) colors.border else colors.emerald,
-                        RectangleShape
-                    )
-                    .clickable { onToggleDone() }
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = null,
-                    tint = if (note.isDone) colors.text else colors.emerald,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = if (note.isDone) "Reopen" else "Done",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    color = if (note.isDone) colors.text else colors.emerald
-                )
-            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
@@ -720,17 +413,31 @@ private fun EverydayNoteCard(
                 }
             }
         }
+
+        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+
+        Text(
+            text = bodyText,
+            fontFamily = LikkhoFontFamilies.Sans,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = colors.text,
+            maxLines = 8,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surface)
+                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                .padding(10.dp)
+        )
     }
 }
 
 @Composable
 private fun NotesEmptyState(
-    hasNotes: Boolean,
     hasSearchQuery: Boolean,
     searchQuery: String,
-    filterLabel: String,
     onCreateNote: () -> Unit,
-    onCreateChecklist: () -> Unit,
     onPinShortcut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -755,7 +462,7 @@ private fun NotesEmptyState(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (hasSearchQuery) Icons.Outlined.Search else Icons.Outlined.CheckBox,
+                    imageVector = if (hasSearchQuery) Icons.Outlined.Search else Icons.Outlined.Description,
                     contentDescription = null,
                     tint = colors.muted,
                     modifier = Modifier.size(22.dp)
@@ -763,11 +470,7 @@ private fun NotesEmptyState(
             }
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = when {
-                    hasSearchQuery -> "No matching notes"
-                    hasNotes -> "No $filterLabel notes"
-                    else -> "No Quick Notes Yet"
-                },
+                text = if (hasSearchQuery) "No matching notes" else "No Quick Notes Yet",
                 fontFamily = LikkhoFontFamilies.Serif,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
@@ -776,10 +479,10 @@ private fun NotesEmptyState(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = when {
-                    hasSearchQuery -> "No quick notes match \"${searchQuery.trim()}\"."
-                    hasNotes -> "Switch the filter above or tap + Note to add another entry."
-                    else -> "Quick Notes live silently inside this hidden vault with zero notifications. Capture anytime via the Quick Note shortcut or Quick Settings tile."
+                text = if (hasSearchQuery) {
+                    "No quick notes match \"${searchQuery.trim()}\"."
+                } else {
+                    "Quick Notes stay private and silent with zero notifications. Capture anytime via the Quick Notes shortcut or Quick Settings tile."
                 },
                 fontFamily = LikkhoFontFamilies.Sans,
                 fontSize = 12.sp,
@@ -787,20 +490,13 @@ private fun NotesEmptyState(
                 color = colors.muted,
                 textAlign = TextAlign.Center
             )
-            if (!hasSearchQuery && !hasNotes) {
+            if (!hasSearchQuery) {
                 Spacer(modifier = Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LikkhoDialogPrimaryButton(
-                        text = "New Note",
-                        leadingIcon = Icons.Outlined.Add,
-                        onClick = onCreateNote
-                    )
-                    LikkhoDialogOutlineButton(
-                        text = "Checklist",
-                        leadingIcon = Icons.Outlined.CheckBox,
-                        onClick = onCreateChecklist
-                    )
-                }
+                LikkhoDialogPrimaryButton(
+                    text = "New Note",
+                    leadingIcon = Icons.Outlined.Add,
+                    onClick = onCreateNote
+                )
                 Spacer(modifier = Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
@@ -812,7 +508,7 @@ private fun NotesEmptyState(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Pin Quick Note Shortcut",
+                        text = "Pin Quick Notes Shortcut",
                         fontFamily = LikkhoFontFamilies.Sans,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,

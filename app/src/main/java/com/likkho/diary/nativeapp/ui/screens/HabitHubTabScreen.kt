@@ -1009,7 +1009,6 @@ fun HabitHubTabScreen(
         val currentEditingTodo = editingTodo
         TodoModal(
             initialTodo = currentEditingTodo,
-            initialIsChecklist = currentEditingTodo?.isChecklist ?: todoModalInitialChecklist,
             onDismiss = {
                 showTodoModal = false
                 editingTodo = null

@@ -689,7 +689,7 @@ fun SettingsScreen(
                             color = colors.muted
                         )
                         Text(
-                            text = "Included: Quick Notes · Habits · Documents · Passwords",
+                            text = "Included: Quick Notes · Documents · Passwords",
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
