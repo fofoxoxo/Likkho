@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,7 +73,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -80,16 +80,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
-import com.likkho.diary.nativeapp.model.PersonalDocument
 import com.likkho.diary.nativeapp.model.QuickNote
-import com.likkho.diary.nativeapp.model.SavedPasswordItem
 import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler
@@ -107,14 +104,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-
-enum class EverydayTab(
-    val label: String,
-    val icon: ImageVector
-) {
-    QUICK_NOTES("Quick Notes", Icons.Outlined.Description),
-    VAULT("Vault", Icons.Outlined.VpnKey)
-}
+import kotlin.math.roundToLong
 
 private enum class EverydayTodoFilter(val label: String) {
     ACTIVE("Active"),
@@ -124,19 +114,19 @@ private enum class EverydayTodoFilter(val label: String) {
 }
 
 /**
- * Main Space 2-Tab Navigation Shell (`VaultMode.PRIMARY`).
+ * Main Space Homepage (`VaultMode.PRIMARY`).
  *
  * - Editorial Cormorant Garamond header with To-Dos shortcut drawer, Search, Instant Lock & Settings.
- * - Clean 2-tab Bottom Navigation (`Quick Notes` | `Vault`).
+ * - Live Date & Time card with seconds + bottom-corner Days Counter (configurable in Settings).
+ * - Quick Notes logs below the clock card (Documents & Passwords moved to Settings).
  */
 @Composable
 fun EverydayShellScreen(
     quickNotes: List<QuickNote>,
     todos: List<TodoItem> = emptyList(),
-    documents: List<PersonalDocument>,
-    savedPasswords: List<SavedPasswordItem>,
     repository: NativeVaultRepository,
     isLoadingVault: Boolean = false,
+    clockPrefsVersion: Int = 0,
     statusBanner: String? = null,
     processingBanner: String? = null,
     onDismissStatusBanner: () -> Unit = {},
@@ -144,16 +134,10 @@ fun EverydayShellScreen(
     onOpenSettings: () -> Unit,
     onQuickNotesUpdated: (List<QuickNote>) -> Unit,
     onTodosUpdated: (List<TodoItem>) -> Unit = {},
-    onDocumentsUpdated: (List<PersonalDocument>) -> Unit,
-    onPasswordsUpdated: (List<SavedPasswordItem>) -> Unit,
-    onSystemPickerStateChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
     val context = LocalContext.current
-
-    var activeTab by rememberSaveable { mutableStateOf(EverydayTab.QUICK_NOTES) }
-    var vaultSubSection by rememberSaveable { mutableStateOf(EverydayVaultSection.DOCUMENTS) }
 
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -161,6 +145,32 @@ fun EverydayShellScreen(
     var showTodosSheet by rememberSaveable { mutableStateOf(false) }
     var isTodosSearchOpen by rememberSaveable { mutableStateOf(false) }
     var todosSearchQuery by rememberSaveable { mutableStateOf("") }
+
+    var datePattern by remember(clockPrefsVersion) { mutableStateOf(repository.getHomepageDateFormat()) }
+    var timePattern by remember(clockPrefsVersion) { mutableStateOf(repository.getHomepageTimeFormat()) }
+    var daysCounterEnabled by remember(clockPrefsVersion) { mutableStateOf(repository.isDaysCounterEnabled()) }
+    var daysCounterMode by remember(clockPrefsVersion) { mutableStateOf(repository.getDaysCounterMode()) }
+    var daysCounterStartMs by remember(clockPrefsVersion) { mutableLongStateOf(repository.getDaysCounterStartDateMs()) }
+    var daysCounterTargetDays by remember(clockPrefsVersion) { mutableIntStateOf(repository.getDaysCounterTargetDays()) }
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val current = System.currentTimeMillis()
+            nowMs = current
+            val remainder = current % 1000L
+            delay((1000L - remainder).coerceIn(200L, 1000L))
+        }
+    }
+
+    LaunchedEffect(clockPrefsVersion) {
+        datePattern = repository.getHomepageDateFormat()
+        timePattern = repository.getHomepageTimeFormat()
+        daysCounterEnabled = repository.isDaysCounterEnabled()
+        daysCounterMode = repository.getDaysCounterMode()
+        daysCounterStartMs = repository.getDaysCounterStartDateMs()
+        daysCounterTargetDays = repository.getDaysCounterTargetDays()
+    }
 
     val activeTodoCount = remember(todos) { todos.count { !it.isCompleted } }
 
@@ -181,7 +191,7 @@ fun EverydayShellScreen(
     }
 
     BackHandler(
-        enabled = showTodosSheet || isSearchOpen || activeTab != EverydayTab.QUICK_NOTES
+        enabled = showTodosSheet || isSearchOpen
     ) {
         when {
             showTodosSheet -> {
@@ -194,10 +204,6 @@ fun EverydayShellScreen(
             }
             isSearchOpen -> {
                 isSearchOpen = false
-                searchQuery = ""
-            }
-            activeTab != EverydayTab.QUICK_NOTES -> {
-                activeTab = EverydayTab.QUICK_NOTES
                 searchQuery = ""
             }
         }
@@ -215,7 +221,6 @@ fun EverydayShellScreen(
                 .navigationBarsPadding()
         ) {
             EverydayHeaderBar(
-                activeTab = activeTab,
                 activeTodoCount = activeTodoCount,
                 isSearchOpen = isSearchOpen,
                 searchQuery = searchQuery,
@@ -284,6 +289,18 @@ fun EverydayShellScreen(
                 }
             }
 
+            EverydayDateTimeBox(
+                nowMs = nowMs,
+                datePattern = datePattern,
+                timePattern = timePattern,
+                daysCounterEnabled = daysCounterEnabled,
+                daysCounterMode = daysCounterMode,
+                daysCounterStartMs = daysCounterStartMs,
+                daysCounterTargetDays = daysCounterTargetDays,
+                normalizeToLocalDayMidnight = repository::normalizeToLocalDayMidnight,
+                onOpenClockSettings = onOpenSettings
+            )
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -301,48 +318,18 @@ fun EverydayShellScreen(
                         )
                     }
                 } else {
-                    when (activeTab) {
-                        EverydayTab.QUICK_NOTES -> {
-                            NotesTabScreen(
-                                notes = quickNotes,
-                                searchQuery = searchQuery,
-                                vaultMode = VaultMode.PRIMARY,
-                                repository = repository,
-                                onNotesUpdated = onQuickNotesUpdated,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        EverydayTab.VAULT -> {
-                            EverydayVaultTabScreen(
-                                documents = documents,
-                                savedPasswords = savedPasswords,
-                                searchQuery = searchQuery,
-                                vaultMode = VaultMode.PRIMARY,
-                                repository = repository,
-                                onDocumentsUpdated = onDocumentsUpdated,
-                                onPasswordsUpdated = onPasswordsUpdated,
-                                onSystemPickerStateChanged = onSystemPickerStateChanged,
-                                selectedSection = vaultSubSection,
-                                onSectionChanged = { vaultSubSection = it },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
+                    NotesTabScreen(
+                        notes = quickNotes,
+                        searchQuery = searchQuery,
+                        vaultMode = VaultMode.PRIMARY,
+                        repository = repository,
+                        onNotesUpdated = onQuickNotesUpdated,
+                        datePattern = datePattern,
+                        timePattern = timePattern,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
-
-            EverydayBottomNavBar(
-                activeTab = activeTab,
-                onSelectTab = { nextTab ->
-                    if (activeTab != nextTab) {
-                        activeTab = nextTab
-                        if (isSearchOpen) {
-                            searchQuery = ""
-                        }
-                    }
-                }
-            )
         }
 
         if (showTodosSheet) {
@@ -372,8 +359,126 @@ fun EverydayShellScreen(
 }
 
 @Composable
+private fun EverydayDateTimeBox(
+    nowMs: Long,
+    datePattern: String,
+    timePattern: String,
+    daysCounterEnabled: Boolean,
+    daysCounterMode: String,
+    daysCounterStartMs: Long,
+    daysCounterTargetDays: Int,
+    normalizeToLocalDayMidnight: (Long) -> Long,
+    onOpenClockSettings: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val formattedTime = remember(nowMs / 1000L, timePattern) {
+        runCatching {
+            SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(nowMs))
+        }.getOrElse {
+            SimpleDateFormat(NativeVaultRepository.DEFAULT_HOMEPAGE_TIME_FORMAT, Locale.ENGLISH).format(Date(nowMs))
+        }
+    }
+    val formattedDate = remember(nowMs / 60_000L, datePattern) {
+        runCatching {
+            SimpleDateFormat(datePattern, Locale.ENGLISH).format(Date(nowMs))
+        }.getOrElse {
+            SimpleDateFormat(NativeVaultRepository.DEFAULT_HOMEPAGE_DATE_FORMAT, Locale.ENGLISH).format(Date(nowMs))
+        }
+    }
+    val counterBadge = remember(
+        nowMs / 60_000L,
+        daysCounterEnabled,
+        daysCounterMode,
+        daysCounterStartMs,
+        daysCounterTargetDays
+    ) {
+        if (!daysCounterEnabled) return@remember null
+        val todayMid = normalizeToLocalDayMidnight(nowMs)
+        val diffDays = ((todayMid - daysCounterStartMs).toDouble() / 86_400_000.0).roundToLong()
+        if (daysCounterMode == NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL) {
+            when {
+                diffDays < 0L -> "STARTS IN ${-diffDays}D"
+                diffDays >= daysCounterTargetDays.toLong() -> "0 DAYS LEFT · ${daysCounterTargetDays}D DONE"
+                else -> {
+                    val left = daysCounterTargetDays.toLong() - diffDays
+                    "$left ${if (left == 1L) "DAY" else "DAYS"} LEFT"
+                }
+            }
+        } else {
+            if (diffDays >= 0L) {
+                "DAY ${diffDays + 1}"
+            } else {
+                "STARTS IN ${-diffDays}D"
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 2.dp)
+            .background(colors.surface)
+            .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = formattedTime,
+            style = TextStyle(
+                fontFamily = LikkhoFontFamilies.Mono,
+                fontWeight = FontWeight.Bold,
+                fontSize = 26.sp,
+                letterSpacing = 0.5.sp,
+                color = colors.text,
+                fontFeatureSettings = "tnum"
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formattedDate,
+                fontFamily = LikkhoFontFamilies.Serif,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!counterBadge.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .background(colors.bg)
+                        .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.65f), RectangleShape)
+                        .clickable { onOpenClockSettings() }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = counterBadge,
+                        style = TextStyle(
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.4.sp,
+                            color = colors.accent,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EverydayHeaderBar(
-    activeTab: EverydayTab,
     activeTodoCount: Int,
     isSearchOpen: Boolean,
     searchQuery: String,
@@ -429,7 +534,7 @@ private fun EverydayHeaderBar(
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = activeTab.label.uppercase(),
+                            text = "QUICK NOTES",
                             fontFamily = LikkhoFontFamilies.Mono,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 9.sp,
@@ -537,7 +642,7 @@ private fun EverydayHeaderBar(
                     ) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Search ${activeTab.label.lowercase()}...",
+                                text = "Search quick notes...",
                                 fontFamily = LikkhoFontFamilies.Sans,
                                 fontSize = 13.sp,
                                 color = colors.muted,
@@ -577,73 +682,6 @@ private fun EverydayHeaderBar(
             }
         }
         HorizontalDivider(thickness = 1.dp, color = colors.border)
-    }
-}
-
-@Composable
-private fun EverydayBottomNavBar(
-    activeTab: EverydayTab,
-    onSelectTab: (EverydayTab) -> Unit
-) {
-    val colors = LikkhoTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surface)
-    ) {
-        HorizontalDivider(thickness = 1.dp, color = colors.border)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(58.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            EverydayTab.entries.forEach { tab ->
-                val selected = activeTab == tab
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(58.dp)
-                        .background(if (selected) colors.bg else colors.surface)
-                        .clickable { onSelectTab(tab) },
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(if (selected) colors.accent else colors.surface)
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = if (selected) colors.accent else colors.muted,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = tab.label,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 11.sp,
-                            color = if (selected) colors.accent else colors.muted,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

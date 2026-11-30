@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -61,7 +62,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -168,9 +168,11 @@ fun QuickNoteModal(
 ) {
     val colors = LikkhoTheme.colors
     val haptic = LocalHapticFeedback.current
-    val titleFocusRequester = remember { FocusRequester() }
+    val contentFocusRequester = remember { FocusRequester() }
 
-    var title by remember(initialNote?.id) { mutableStateOf(initialNote?.title ?: "") }
+    val legacyCustomTitle = remember(initialNote?.id) {
+        initialNote?.title?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") } ?: ""
+    }
     var content by remember(initialNote?.id) {
         mutableStateOf(
             when {
@@ -183,23 +185,21 @@ fun QuickNoteModal(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        titleFocusRequester.requestFocus()
+        contentFocusRequester.requestFocus()
     }
 
     fun submitNote() {
-        val trimmedTitle = title.trim()
         val finalContent = content.trim()
-        if (finalContent.isEmpty() && trimmedTitle.isEmpty()) {
+        if (finalContent.isEmpty()) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            errorMsg = "Please enter a note title or content."
+            errorMsg = "Please type your note."
             return
         }
 
         val now = System.currentTimeMillis()
-        val fallbackTitle = "Quick Note · ${SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(now))}"
         val saved = QuickNote(
             id = initialNote?.id ?: "qn_${now}_${UUID.randomUUID().toString().take(4)}",
-            title = trimmedTitle.ifEmpty { fallbackTitle },
+            title = legacyCustomTitle,
             items = emptyList(),
             createdAt = initialNote?.createdAt ?: now,
             updatedAt = now,
@@ -214,7 +214,7 @@ fun QuickNoteModal(
 
     LikkhoHairlineDialog(
         onDismissRequest = onDismiss,
-        title = if (initialNote != null) "Edit Quick Note" else "New Quick Note",
+        title = if (initialNote != null) "Edit Note" else "Add Note",
         leadingIcon = Icons.Outlined.Description,
         maxWidth = 460.dp,
         maxHeight = 640.dp,
@@ -248,127 +248,54 @@ fun QuickNoteModal(
             )
         }
 
-        // Title
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(
-                text = "TITLE",
-                fontFamily = LikkhoFontFamilies.Sans,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 11.sp,
-                letterSpacing = 0.6.sp,
-                color = colors.muted
-            )
-            Box(
+        // Direct Note Content (no heading box)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 210.dp)
+                .background(colors.surface)
+                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                .padding(12.dp),
+            contentAlignment = Alignment.TopStart
+        ) {
+            BasicTextField(
+                value = content,
+                onValueChange = {
+                    content = it
+                    errorMsg = null
+                },
+                textStyle = TextStyle(
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    color = colors.text
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
-                    .background(colors.surface)
-                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                BasicTextField(
-                    value = title,
-                    onValueChange = {
-                        title = it
-                        errorMsg = null
-                    },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        color = colors.text
-                    ),
-                    cursorBrush = SolidColor(colors.accent),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Sentences,
-                        imeAction = ImeAction.Next
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(titleFocusRequester),
-                    decorationBox = { innerTextField ->
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (title.isEmpty()) {
-                                Text(
-                                    text = "Note title (e.g. Ideas, Snippets, Journal)...",
-                                    fontFamily = LikkhoFontFamilies.Sans,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    color = colors.muted.copy(alpha = 0.62f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            innerTextField()
+                    .heightIn(min = 186.dp)
+                    .focusRequester(contentFocusRequester),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.TopStart
+                    ) {
+                        if (content.isEmpty()) {
+                            Text(
+                                text = "Type your note here...",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                color = colors.muted.copy(alpha = 0.62f)
+                            )
                         }
+                        innerTextField()
                     }
-                )
-            }
-        }
-
-        // Note Content
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(
-                text = "NOTE",
-                fontFamily = LikkhoFontFamilies.Sans,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 11.sp,
-                letterSpacing = 0.6.sp,
-                color = colors.muted
+                }
             )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 180.dp)
-                    .background(colors.surface)
-                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                    .padding(12.dp),
-                contentAlignment = Alignment.TopStart
-            ) {
-                BasicTextField(
-                    value = content,
-                    onValueChange = {
-                        content = it
-                        errorMsg = null
-                    },
-                    textStyle = TextStyle(
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        lineHeight = 19.sp,
-                        color = colors.text
-                    ),
-                    cursorBrush = SolidColor(colors.accent),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Sentences
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 156.dp),
-                    decorationBox = { innerTextField ->
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.TopStart
-                        ) {
-                            if (content.isEmpty()) {
-                                Text(
-                                    text = "Write your quick note here...",
-                                    fontFamily = LikkhoFontFamilies.Sans,
-                                    fontSize = 12.sp,
-                                    lineHeight = 19.sp,
-                                    color = colors.muted.copy(alpha = 0.62f)
-                                )
-                            }
-                            innerTextField()
-                        }
-                    }
-                )
-            }
         }
     }
 }
@@ -660,6 +587,13 @@ private fun QuickNoteCardItem(
     onDelete: () -> Unit
 ) {
     val colors = LikkhoTheme.colors
+    val stampMs = note.updatedAt.takeIf { it > 0L } ?: note.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+    val formattedStamp = remember(stampMs) {
+        SimpleDateFormat("dd MMM yyyy · hh:mm:ss a", Locale.ENGLISH).format(Date(stampMs))
+    }
+    val customHeading = remember(note.id, note.title) {
+        note.title.trim().takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+    }
     val bodyText = note.content.ifBlank {
         note.items.joinToString("\n") { it.text }
     }.ifBlank { "Empty note" }
@@ -674,41 +608,35 @@ private fun QuickNoteCardItem(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = note.title.ifBlank { "Quick Note" },
-                        fontFamily = LikkhoFontFamilies.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = colors.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.height(2.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Schedule,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(14.dp)
+                )
                 Text(
-                    text = SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(note.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis())),
+                    text = formattedStamp,
                     style = TextStyle(
                         fontFamily = LikkhoFontFamilies.Mono,
-                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
                         color = colors.muted,
                         fontFeatureSettings = "tnum"
-                    )
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
@@ -746,11 +674,21 @@ private fun QuickNoteCardItem(
 
         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
+        if (!customHeading.isNullOrBlank()) {
+            Text(
+                text = customHeading,
+                fontFamily = LikkhoFontFamilies.Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = colors.text
+            )
+        }
+
         Text(
             text = bodyText,
             fontFamily = LikkhoFontFamilies.Sans,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
             color = colors.text,
             modifier = Modifier
                 .fillMaxWidth()

@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Calendar
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -1424,6 +1425,76 @@ class NativeVaultRepository(context: Context) {
         safPrefs.edit().putBoolean(KEY_FULLSCREEN_ENABLED, enabled).apply()
     }
 
+    fun normalizeToLocalDayMidnight(epochMs: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = epochMs
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun getHomepageDateFormat(): String {
+        val saved = safPrefs.getString(KEY_HOMEPAGE_DATE_FORMAT, DEFAULT_HOMEPAGE_DATE_FORMAT)
+            ?.trim()
+            .orEmpty()
+        return saved.ifBlank { DEFAULT_HOMEPAGE_DATE_FORMAT }
+    }
+
+    fun setHomepageDateFormat(pattern: String) {
+        val clean = pattern.trim().ifBlank { DEFAULT_HOMEPAGE_DATE_FORMAT }
+        safPrefs.edit().putString(KEY_HOMEPAGE_DATE_FORMAT, clean).apply()
+    }
+
+    fun getHomepageTimeFormat(): String {
+        val saved = safPrefs.getString(KEY_HOMEPAGE_TIME_FORMAT, DEFAULT_HOMEPAGE_TIME_FORMAT)
+            ?.trim()
+            .orEmpty()
+        return if (saved == "HH:mm:ss" || saved == "hh:mm:ss a") saved else DEFAULT_HOMEPAGE_TIME_FORMAT
+    }
+
+    fun setHomepageTimeFormat(pattern: String) {
+        val clean = if (pattern == "HH:mm:ss") "HH:mm:ss" else DEFAULT_HOMEPAGE_TIME_FORMAT
+        safPrefs.edit().putString(KEY_HOMEPAGE_TIME_FORMAT, clean).apply()
+    }
+
+    fun isDaysCounterEnabled(): Boolean = safPrefs.getBoolean(KEY_DAYS_COUNTER_ENABLED, true)
+
+    fun setDaysCounterEnabled(enabled: Boolean) {
+        safPrefs.edit().putBoolean(KEY_DAYS_COUNTER_ENABLED, enabled).apply()
+    }
+
+    fun getDaysCounterMode(): String {
+        val saved = safPrefs.getString(KEY_DAYS_COUNTER_MODE, DAYS_COUNTER_MODE_SINCE)
+        return if (saved == DAYS_COUNTER_MODE_UNTIL) DAYS_COUNTER_MODE_UNTIL else DAYS_COUNTER_MODE_SINCE
+    }
+
+    fun setDaysCounterMode(mode: String) {
+        val clean = if (mode == DAYS_COUNTER_MODE_UNTIL) DAYS_COUNTER_MODE_UNTIL else DAYS_COUNTER_MODE_SINCE
+        safPrefs.edit().putString(KEY_DAYS_COUNTER_MODE, clean).apply()
+    }
+
+    fun getDaysCounterStartDateMs(): Long {
+        val saved = safPrefs.getLong(KEY_DAYS_COUNTER_START_MS, 0L)
+        if (saved > 0L) return normalizeToLocalDayMidnight(saved)
+        val todayMid = normalizeToLocalDayMidnight(System.currentTimeMillis())
+        safPrefs.edit().putLong(KEY_DAYS_COUNTER_START_MS, todayMid).apply()
+        return todayMid
+    }
+
+    fun setDaysCounterStartDateMs(epochMs: Long) {
+        val mid = normalizeToLocalDayMidnight(epochMs)
+        safPrefs.edit().putLong(KEY_DAYS_COUNTER_START_MS, mid).apply()
+    }
+
+    fun getDaysCounterTargetDays(): Int =
+        safPrefs.getInt(KEY_DAYS_COUNTER_TARGET_DAYS, DEFAULT_DAYS_COUNTER_TARGET).coerceIn(1, 36500)
+
+    fun setDaysCounterTargetDays(days: Int) {
+        safPrefs.edit().putInt(KEY_DAYS_COUNTER_TARGET_DAYS, days.coerceIn(1, 36500)).apply()
+    }
+
     fun getSafTreeUri(mode: VaultMode): Uri? {
         val primaryKey = KEY_SAF_TREE_URI
         val decoyKey = KEY_SAF_DECOY_TREE_URI
@@ -1563,6 +1634,17 @@ class NativeVaultRepository(context: Context) {
         private const val KEY_FULLSCREEN_ENABLED = "saved_fullscreen_enabled"
         private const val KEY_TODO_RETENTION_DAYS = "everyday_todo_retention_days"
         const val DEFAULT_TODO_RETENTION_DAYS = 7
+        private const val KEY_HOMEPAGE_DATE_FORMAT = "homepage_date_format_pattern"
+        private const val KEY_HOMEPAGE_TIME_FORMAT = "homepage_time_format_pattern"
+        private const val KEY_DAYS_COUNTER_ENABLED = "homepage_days_counter_enabled"
+        private const val KEY_DAYS_COUNTER_MODE = "homepage_days_counter_mode"
+        private const val KEY_DAYS_COUNTER_START_MS = "homepage_days_counter_start_ms"
+        private const val KEY_DAYS_COUNTER_TARGET_DAYS = "homepage_days_counter_target_days"
+        const val DEFAULT_HOMEPAGE_DATE_FORMAT = "dd MMM yyyy"
+        const val DEFAULT_HOMEPAGE_TIME_FORMAT = "hh:mm:ss a"
+        const val DAYS_COUNTER_MODE_SINCE = "SINCE_DATE"
+        const val DAYS_COUNTER_MODE_UNTIL = "UNTIL_DAYS"
+        const val DEFAULT_DAYS_COUNTER_TARGET = 30
 
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "likkho_native_vault_master_v1"

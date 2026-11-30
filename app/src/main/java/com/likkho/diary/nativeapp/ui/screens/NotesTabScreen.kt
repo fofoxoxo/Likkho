@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +81,8 @@ fun NotesTabScreen(
     vaultMode: VaultMode,
     repository: NativeVaultRepository,
     onNotesUpdated: (List<QuickNote>) -> Unit,
+    datePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_DATE_FORMAT,
+    timePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_TIME_FORMAT,
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
@@ -206,6 +209,8 @@ fun NotesTabScreen(
                     ) { note ->
                         EverydayNoteCard(
                             note = note,
+                            datePattern = datePattern,
+                            timePattern = timePattern,
                             onEdit = { editingNote = note },
                             onDelete = { pendingDeleteNote = note }
                         )
@@ -214,7 +219,7 @@ fun NotesTabScreen(
             }
         }
 
-        // Bottom-Right Floating Action Button (+ Note)
+        // Bottom-Right Floating Action Button (+ Add Note)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -230,12 +235,12 @@ fun NotesTabScreen(
         ) {
             Icon(
                 imageVector = Icons.Outlined.Add,
-                contentDescription = "New Quick Note",
+                contentDescription = "Add Note",
                 tint = Color.White,
                 modifier = Modifier.size(17.dp)
             )
             Text(
-                text = "Note",
+                text = "Add Note",
                 fontFamily = LikkhoFontFamilies.Sans,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp,
@@ -275,9 +280,13 @@ fun NotesTabScreen(
     }
 
     pendingDeleteNote?.let { target ->
+        val previewLabel = target.title.trim()
+            .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+            ?: target.content.trim().lineSequence().firstOrNull()?.take(36)?.takeIf { it.isNotBlank() }
+            ?: "this note"
         LikkhoHairlineDialog(
             onDismissRequest = { pendingDeleteNote = null },
-            title = "Delete Quick Note",
+            title = "Delete Note",
             leadingIcon = Icons.Outlined.WarningAmber,
             leadingIconTint = colors.crimson,
             borderColor = colors.crimson,
@@ -296,7 +305,7 @@ fun NotesTabScreen(
                         val remaining = notes.filterNot { it.id == target.id }
                         persistSilently(
                             nextNotes = remaining,
-                            feedback = "Deleted \"${target.title.ifBlank { "Quick Note" }}\"."
+                            feedback = "Deleted note."
                         )
                         pendingDeleteNote = null
                     }
@@ -304,7 +313,7 @@ fun NotesTabScreen(
             }
         ) {
             Text(
-                text = "Delete \"${target.title.ifBlank { "Quick Note" }}\" permanently?",
+                text = "Delete \"$previewLabel\" permanently?",
                 fontFamily = LikkhoFontFamilies.Sans,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
@@ -317,13 +326,22 @@ fun NotesTabScreen(
 @Composable
 private fun EverydayNoteCard(
     note: QuickNote,
+    datePattern: String,
+    timePattern: String,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = LikkhoTheme.colors
     val stampMs = note.updatedAt.takeIf { it > 0L } ?: note.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
-    val formattedStamp = remember(stampMs) {
-        SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(stampMs))
+    val formattedStamp = remember(stampMs, datePattern, timePattern) {
+        runCatching {
+            SimpleDateFormat("$datePattern · $timePattern", Locale.ENGLISH).format(Date(stampMs))
+        }.getOrElse {
+            SimpleDateFormat("dd MMM yyyy · hh:mm:ss a", Locale.ENGLISH).format(Date(stampMs))
+        }
+    }
+    val customHeading = remember(note.id, note.title) {
+        note.title.trim().takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
     }
     val bodyText = remember(note.id, note.content, note.items) {
         note.content
@@ -342,39 +360,31 @@ private fun EverydayNoteCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = note.title.ifBlank { "Quick Note" },
-                        fontFamily = LikkhoFontFamilies.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = colors.text,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.height(3.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Schedule,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(14.dp)
+                )
                 Text(
                     text = formattedStamp,
                     style = TextStyle(
                         fontFamily = LikkhoFontFamilies.Mono,
-                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
                         color = colors.muted,
                         fontFeatureSettings = "tnum"
-                    )
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -415,6 +425,16 @@ private fun EverydayNoteCard(
         }
 
         HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+
+        if (!customHeading.isNullOrBlank()) {
+            Text(
+                text = customHeading,
+                fontFamily = LikkhoFontFamilies.Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = colors.text
+            )
+        }
 
         Text(
             text = bodyText,
@@ -493,7 +513,7 @@ private fun NotesEmptyState(
             if (!hasSearchQuery) {
                 Spacer(modifier = Modifier.height(16.dp))
                 LikkhoDialogPrimaryButton(
-                    text = "New Note",
+                    text = "Add Note",
                     leadingIcon = Icons.Outlined.Add,
                     onClick = onCreateNote
                 )

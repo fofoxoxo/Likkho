@@ -1,5 +1,6 @@
 package com.likkho.diary.nativeapp.ui.screens
 
+import android.app.DatePickerDialog
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
@@ -10,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,17 +36,22 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
@@ -74,6 +85,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
@@ -87,6 +100,8 @@ import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.export.NativeExportEngine
 import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.DiaryLog
+import com.likkho.diary.nativeapp.model.PersonalDocument
+import com.likkho.diary.nativeapp.model.SavedPasswordItem
 import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
 import com.likkho.diary.nativeapp.model.VaultMode
@@ -105,11 +120,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.hypot
+import kotlin.math.roundToLong
 
 enum class SettingsSubPage {
     MAIN,
+    EVERYDAY_VAULT,
     BACKUP_RESTORE,
     BACKED_UP_DIARIES,
     LEGAL_ABOUT
@@ -131,6 +151,18 @@ private const val AUTHOR_NAME = "Sayan Saha"
 private const val AUTHOR_EMAIL = "sayan996969saha@gmail.com"
 private const val GITHUB_REPO_URL = "https://github.com/fofoxoxo/Likkho"
 private val TODO_RETENTION_OPTIONS = listOf(1, 3, 7, 14, 30, 0)
+private val HOMEPAGE_DATE_FORMAT_OPTIONS = listOf(
+    "dd MMM yyyy" to "30 Nov 2026",
+    "EEE, dd MMM yyyy" to "Mon, 30 Nov 2026",
+    "dd/MM/yyyy" to "30/11/2026",
+    "MM/dd/yyyy" to "11/30/2026",
+    "yyyy-MM-dd" to "2026-11-30"
+)
+private val HOMEPAGE_TIME_FORMAT_OPTIONS = listOf(
+    "hh:mm:ss a" to "12h · 05:52:07 PM",
+    "HH:mm:ss" to "24h · 17:52:07"
+)
+private val DAYS_COUNTER_PRESETS = listOf(7, 21, 30, 60, 90)
 
 private fun formatTodoRetentionLabel(days: Int): String = when (days) {
     0 -> "Never"
@@ -154,6 +186,8 @@ fun SettingsScreen(
     isFullScreen: Boolean,
     logs: List<DiaryLog>,
     legacyPrimaryLogsCount: Int = 0,
+    documents: List<PersonalDocument> = emptyList(),
+    savedPasswords: List<SavedPasswordItem> = emptyList(),
     repository: NativeVaultRepository,
     streamCryptoEngine: StreamCryptoEngine,
     mediaEngine: NativeMediaEngine,
@@ -164,6 +198,10 @@ fun SettingsScreen(
     onRestoreSingleDiary: (DiaryLog) -> Unit,
     onLegacyPrimaryLogsMigrated: (List<DiaryLog>) -> Unit = {},
     onTodosUpdated: (List<TodoItem>) -> Unit = {},
+    onDocumentsUpdated: (List<PersonalDocument>) -> Unit = {},
+    onPasswordsUpdated: (List<SavedPasswordItem>) -> Unit = {},
+    onSystemPickerStateChanged: (Boolean) -> Unit = {},
+    onHomepageClockSettingsChanged: () -> Unit = {},
     onSwitchedToPrimaryVault: () -> Unit,
     onClearAllDataCompleted: () -> Unit,
     onBack: () -> Unit,
@@ -176,6 +214,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var currentSubPage by remember(initialSubPage) { mutableStateOf(initialSubPage) }
+    var vaultSubSection by remember(vaultMode) { mutableStateOf(EverydayVaultSection.DOCUMENTS) }
     var statusToast by remember { mutableStateOf<String?>(null) }
 
     var hasPrimaryPasscode by remember(vaultMode) { mutableStateOf(repository.hasPrimaryPasscode()) }
@@ -183,6 +222,15 @@ fun SettingsScreen(
     var isBiometricEnabled by remember(vaultMode) { mutableStateOf(repository.isBiometricEnabled()) }
     var todoRetentionDays by remember(vaultMode) { mutableIntStateOf(repository.getTodoRetentionDays()) }
     var isUpdatingRetention by remember { mutableStateOf(false) }
+
+    // Homepage Clock & Days Counter prefs
+    var dateFormatPattern by remember(vaultMode) { mutableStateOf(repository.getHomepageDateFormat()) }
+    var timeFormatPattern by remember(vaultMode) { mutableStateOf(repository.getHomepageTimeFormat()) }
+    var daysCounterEnabled by remember(vaultMode) { mutableStateOf(repository.isDaysCounterEnabled()) }
+    var daysCounterMode by remember(vaultMode) { mutableStateOf(repository.getDaysCounterMode()) }
+    var daysCounterStartMs by remember(vaultMode) { mutableLongStateOf(repository.getDaysCounterStartDateMs()) }
+    var daysCounterTargetDays by remember(vaultMode) { mutableIntStateOf(repository.getDaysCounterTargetDays()) }
+    var showCustomDaysDialog by remember { mutableStateOf(false) }
 
     // Passcode setup dialog state (supports both Everyday vault PIN and Secret Writing PIN / 10s-hold covert gesture)
     var showPasscodeDialog by remember { mutableStateOf(false) }
@@ -279,7 +327,74 @@ fun SettingsScreen(
         }
     }
 
+    fun openStartDatePicker() {
+        val cal = Calendar.getInstance().apply { timeInMillis = daysCounterStartMs }
+        DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val chosen = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                repository.setDaysCounterStartDateMs(chosen)
+                daysCounterStartMs = repository.getDaysCounterStartDateMs()
+                onHomepageClockSettingsChanged()
+                statusToast = "Counter start date updated."
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    fun openEndDatePicker() {
+        val baseCal = Calendar.getInstance().apply {
+            timeInMillis = daysCounterStartMs
+            add(Calendar.DAY_OF_YEAR, daysCounterTargetDays.coerceAtLeast(1))
+        }
+        DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val endCal = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                val diff = ((endCal - daysCounterStartMs).toDouble() / 86_400_000.0).roundToLong().toInt()
+                val clamped = diff.coerceAtLeast(1)
+                repository.setDaysCounterMode(NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL)
+                repository.setDaysCounterTargetDays(clamped)
+                daysCounterMode = NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL
+                daysCounterTargetDays = clamped
+                onHomepageClockSettingsChanged()
+                statusToast = "Counting for $clamped ${if (clamped == 1) "day" else "days"}."
+            },
+            baseCal.get(Calendar.YEAR),
+            baseCal.get(Calendar.MONTH),
+            baseCal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
     when (currentSubPage) {
+        SettingsSubPage.EVERYDAY_VAULT -> {
+            if (vaultMode == VaultMode.PRIMARY) {
+                EverydayVaultSubScreen(
+                    documents = documents,
+                    savedPasswords = savedPasswords,
+                    repository = repository,
+                    selectedSection = vaultSubSection,
+                    onSectionChanged = { vaultSubSection = it },
+                    onDocumentsUpdated = onDocumentsUpdated,
+                    onPasswordsUpdated = onPasswordsUpdated,
+                    onSystemPickerStateChanged = onSystemPickerStateChanged,
+                    onBack = { currentSubPage = SettingsSubPage.MAIN },
+                    modifier = modifier
+                )
+                return
+            } else {
+                currentSubPage = SettingsSubPage.MAIN
+            }
+        }
+
         SettingsSubPage.BACKUP_RESTORE -> {
             BackupRestoreScreen(
                 vaultMode = vaultMode,
@@ -328,6 +443,7 @@ fun SettingsScreen(
     BackHandler {
         when {
             showPasscodeDialog -> showPasscodeDialog = false
+            showCustomDaysDialog -> showCustomDaysDialog = false
             showLegacyMigrateDialog -> if (!isMigratingLegacy) showLegacyMigrateDialog = false
             updateModalResult != null -> updateModalResult = null
             else -> onBack()
@@ -396,6 +512,399 @@ fun SettingsScreen(
                         .border(1.dp, colors.accent)
                         .padding(12.dp)
                 )
+            }
+
+            // Group 0 (Main Space only): Personal Vault (Documents & Passwords moved from homepage)
+            if (vaultMode == VaultMode.PRIMARY) {
+                SettingsGroup(title = "PERSONAL VAULT") {
+                    SettingsNavRow(
+                        icon = Icons.Outlined.Description,
+                        title = "Documents",
+                        subtitle = "${documents.size} stored · Encrypted personal documents & PDFs",
+                        onClick = {
+                            vaultSubSection = EverydayVaultSection.DOCUMENTS
+                            currentSubPage = SettingsSubPage.EVERYDAY_VAULT
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    SettingsNavRow(
+                        icon = Icons.Outlined.VpnKey,
+                        title = "Passwords",
+                        subtitle = "${savedPasswords.size} saved · Encrypted credentials vault",
+                        onClick = {
+                            vaultSubSection = EverydayVaultSection.PASSWORDS
+                            currentSubPage = SettingsSubPage.EVERYDAY_VAULT
+                        }
+                    )
+                }
+
+                // Homepage Clock Format & Days Counter
+                SettingsGroup(title = "HOMEPAGE CLOCK & DAYS COUNTER") {
+                    // Date format selector
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.EventNote,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Date Format",
+                                fontFamily = LikkhoFontFamilies.Serif,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = colors.text
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HOMEPAGE_DATE_FORMAT_OPTIONS.forEach { (pattern, sample) ->
+                                val selected = dateFormatPattern == pattern
+                                Box(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .background(
+                                            if (selected) colors.accent.copy(alpha = 0.12f)
+                                            else colors.surface
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) colors.accent else colors.border
+                                        )
+                                        .clickable {
+                                            repository.setHomepageDateFormat(pattern)
+                                            dateFormatPattern = pattern
+                                            onHomepageClockSettingsChanged()
+                                        }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = sample,
+                                        fontFamily = LikkhoFontFamilies.Mono,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 11.sp,
+                                        color = if (selected) colors.accent else colors.text,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+                    // Time format selector (always with seconds)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Schedule,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Time Format (with Seconds)",
+                                fontFamily = LikkhoFontFamilies.Serif,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = colors.text
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HOMEPAGE_TIME_FORMAT_OPTIONS.forEach { (pattern, label) ->
+                                val selected = timeFormatPattern == pattern
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
+                                        .background(
+                                            if (selected) colors.accent.copy(alpha = 0.12f)
+                                            else colors.surface
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) colors.accent else colors.border
+                                        )
+                                        .clickable {
+                                            repository.setHomepageTimeFormat(pattern)
+                                            timeFormatPattern = pattern
+                                            onHomepageClockSettingsChanged()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontFamily = LikkhoFontFamilies.Mono,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 11.sp,
+                                        color = if (selected) colors.accent else colors.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+                    // Days Counter Switch
+                    SettingsSwitchRow(
+                        icon = Icons.Outlined.EventNote,
+                        title = "Show Days Counter",
+                        subtitle = "Display live days count at bottom corner of homepage clock",
+                        checked = daysCounterEnabled,
+                        onCheckedChange = { enabled ->
+                            repository.setDaysCounterEnabled(enabled)
+                            daysCounterEnabled = enabled
+                            onHomepageClockSettingsChanged()
+                        }
+                    )
+
+                    if (daysCounterEnabled) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Counter Mode
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    NativeVaultRepository.DAYS_COUNTER_MODE_SINCE to "Count From Start Date",
+                                    NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL to "Count Target Days"
+                                ).forEach { (modeKey, modeLabel) ->
+                                    val selected = daysCounterMode == modeKey
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .background(
+                                                if (selected) colors.accent.copy(alpha = 0.12f)
+                                                else colors.surface
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (selected) colors.accent else colors.border
+                                            )
+                                            .clickable {
+                                                repository.setDaysCounterMode(modeKey)
+                                                daysCounterMode = modeKey
+                                                onHomepageClockSettingsChanged()
+                                            }
+                                            .padding(horizontal = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = modeLabel,
+                                            fontFamily = LikkhoFontFamilies.Sans,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 11.sp,
+                                            color = if (selected) colors.accent else colors.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Start Date Row
+                            val startDateFormatted = remember(daysCounterStartMs, dateFormatPattern) {
+                                runCatching {
+                                    SimpleDateFormat(dateFormatPattern, Locale.ENGLISH).format(Date(daysCounterStartMs))
+                                }.getOrElse {
+                                    SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(daysCounterStartMs))
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.hairline)
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "START DATE (COUNT FROM)",
+                                        fontFamily = LikkhoFontFamilies.Mono,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        color = colors.muted
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = startDateFormatted,
+                                        fontFamily = LikkhoFontFamilies.Sans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        color = colors.text
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .background(colors.bg)
+                                            .border(1.dp, colors.border)
+                                            .clickable {
+                                                val today = System.currentTimeMillis()
+                                                repository.setDaysCounterStartDateMs(today)
+                                                daysCounterStartMs = repository.getDaysCounterStartDateMs()
+                                                onHomepageClockSettingsChanged()
+                                                statusToast = "Start date reset to today."
+                                            }
+                                            .padding(horizontal = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Today",
+                                            fontFamily = LikkhoFontFamilies.Sans,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 11.sp,
+                                            color = colors.text
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .background(colors.accent.copy(alpha = 0.12f))
+                                            .border(1.dp, colors.accent)
+                                            .clickable { openStartDatePicker() }
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Pick Date",
+                                            fontFamily = LikkhoFontFamilies.Sans,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                            color = colors.accent
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Target Days / End Date when in UNTIL_DAYS mode
+                            if (daysCounterMode == NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "COUNT DURATION ($daysCounterTargetDays DAYS)",
+                                            fontFamily = LikkhoFontFamilies.Mono,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp,
+                                            color = colors.muted
+                                        )
+                                        Text(
+                                            text = "Pick End Date",
+                                            fontFamily = LikkhoFontFamilies.Sans,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                            color = colors.accent,
+                                            modifier = Modifier.clickable { openEndDatePicker() }
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        DAYS_COUNTER_PRESETS.forEach { preset ->
+                                            val selected = daysCounterTargetDays == preset
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(32.dp)
+                                                    .background(
+                                                        if (selected) colors.accent.copy(alpha = 0.12f)
+                                                        else colors.surface
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        if (selected) colors.accent else colors.border
+                                                    )
+                                                    .clickable {
+                                                        repository.setDaysCounterTargetDays(preset)
+                                                        daysCounterTargetDays = preset
+                                                        onHomepageClockSettingsChanged()
+                                                    }
+                                                    .padding(horizontal = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "${preset}d",
+                                                    fontFamily = LikkhoFontFamilies.Mono,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    fontSize = 11.sp,
+                                                    color = if (selected) colors.accent else colors.text
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .height(32.dp)
+                                                .background(
+                                                    if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) colors.accent.copy(alpha = 0.12f)
+                                                    else colors.surface
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) colors.accent else colors.border
+                                                )
+                                                .clickable { showCustomDaysDialog = true }
+                                                .padding(horizontal = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) "Custom (${daysCounterTargetDays}d)" else "Custom",
+                                                fontFamily = LikkhoFontFamilies.Sans,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp,
+                                                color = if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) colors.accent else colors.text
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Group 1: Appearance
@@ -860,6 +1369,21 @@ fun SettingsScreen(
         }
     }
 
+    // ==================== Custom Days Target Dialog ====================
+    if (showCustomDaysDialog) {
+        CustomDaysTargetDialog(
+            initialDays = daysCounterTargetDays,
+            onConfirm = { newDays ->
+                repository.setDaysCounterTargetDays(newDays)
+                daysCounterTargetDays = newDays
+                onHomepageClockSettingsChanged()
+                showCustomDaysDialog = false
+                statusToast = "Target count set to $newDays ${if (newDays == 1) "day" else "days"}."
+            },
+            onDismiss = { showCustomDaysDialog = false }
+        )
+    }
+
     // ==================== App Update Dialog ====================
     val pendingUpdate = updateModalResult
     if (pendingUpdate != null) {
@@ -867,6 +1391,265 @@ fun SettingsScreen(
             result = pendingUpdate,
             onDismiss = { updateModalResult = null }
         )
+    }
+}
+
+@Composable
+private fun EverydayVaultSubScreen(
+    documents: List<PersonalDocument>,
+    savedPasswords: List<SavedPasswordItem>,
+    repository: NativeVaultRepository,
+    selectedSection: EverydayVaultSection,
+    onSectionChanged: (EverydayVaultSection) -> Unit,
+    onDocumentsUpdated: (List<PersonalDocument>) -> Unit,
+    onPasswordsUpdated: (List<SavedPasswordItem>) -> Unit,
+    onSystemPickerStateChanged: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LikkhoTheme.colors
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(isSearchOpen) {
+        if (isSearchOpen) {
+            searchFocusRequester.requestFocus()
+        }
+    }
+
+    BackHandler {
+        if (isSearchOpen) {
+            isSearchOpen = false
+            searchQuery = ""
+        } else {
+            onBack()
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .background(colors.surface)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (!isSearchOpen) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clickable { onBack() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back",
+                            tint = colors.text,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = "Documents & Passwords",
+                        fontFamily = LikkhoFontFamilies.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(colors.bg)
+                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                        .clickable { isSearchOpen = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "Search vault",
+                        tint = colors.text,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .background(colors.bg)
+                        .border(LikkhoHairlineBorder, colors.accent, RectangleShape)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search ${selectedSection.label.lowercase()}...",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 13.sp,
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 13.sp,
+                                color = colors.text
+                            ),
+                            cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Search
+                            ),
+                            keyboardActions = KeyboardActions(onSearch = {}),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close Search",
+                        tint = colors.muted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable {
+                                isSearchOpen = false
+                                searchQuery = ""
+                            }
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+        EverydayVaultTabScreen(
+            documents = documents,
+            savedPasswords = savedPasswords,
+            searchQuery = searchQuery,
+            vaultMode = VaultMode.PRIMARY,
+            repository = repository,
+            onDocumentsUpdated = onDocumentsUpdated,
+            onPasswordsUpdated = onPasswordsUpdated,
+            onSystemPickerStateChanged = onSystemPickerStateChanged,
+            selectedSection = selectedSection,
+            onSectionChanged = onSectionChanged,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun CustomDaysTargetDialog(
+    initialDays: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    var input by remember { mutableStateOf(initialDays.toString()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LikkhoHairlineDialog(
+        onDismissRequest = onDismiss,
+        title = "Set Target Days",
+        leadingIcon = Icons.Outlined.EventNote,
+        maxWidth = 360.dp,
+        footer = {
+            LikkhoDialogOutlineButton(
+                text = "Cancel",
+                onClick = onDismiss
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LikkhoDialogPrimaryButton(
+                text = "Save",
+                onClick = {
+                    val parsed = input.trim().toIntOrNull()
+                    if (parsed == null || parsed < 1 || parsed > 36500) {
+                        errorMsg = "Enter a number between 1 and 36500."
+                    } else {
+                        onConfirm(parsed)
+                    }
+                }
+            )
+        }
+    ) {
+        if (!errorMsg.isNullOrBlank()) {
+            Text(
+                text = errorMsg!!,
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontSize = 12.sp,
+                color = colors.crimson
+            )
+        }
+        Text(
+            text = "How many days do you want the counter to run?",
+            fontFamily = LikkhoFontFamilies.Sans,
+            fontSize = 12.sp,
+            color = colors.muted
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .background(colors.surface)
+                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            BasicTextField(
+                value = input,
+                onValueChange = { next ->
+                    if (next.length <= 5 && next.all { it.isDigit() }) {
+                        input = next
+                        errorMsg = null
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                textStyle = TextStyle(
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = colors.text
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 

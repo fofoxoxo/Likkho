@@ -118,6 +118,7 @@ class NativeMainActivity : FragmentActivity() {
     private var currentVaultMode by mutableStateOf(VaultMode.PRIMARY)
     private var currentRoute by mutableStateOf(NativeScreenRoute.HOME)
     private var settingsInitialSubPage by mutableStateOf(SettingsSubPage.MAIN)
+    private var clockPrefsVersion by mutableIntStateOf(0)
 
     // Hydrated Active Vault State
     private var logs by mutableStateOf<List<DiaryLog>>(emptyList())
@@ -233,10 +234,9 @@ class NativeMainActivity : FragmentActivity() {
                                         EverydayShellScreen(
                                             quickNotes = quickNotes,
                                             todos = todos,
-                                            documents = documents,
-                                            savedPasswords = savedPasswords,
                                             repository = repository,
                                             isLoadingVault = isHydratingVault,
+                                            clockPrefsVersion = clockPrefsVersion,
                                             statusBanner = statusBanner,
                                             processingBanner = processingBanner,
                                             onDismissStatusBanner = { statusBanner = null },
@@ -250,15 +250,6 @@ class NativeMainActivity : FragmentActivity() {
                                             },
                                             onTodosUpdated = { updatedTodos ->
                                                 todos = updatedTodos
-                                            },
-                                            onDocumentsUpdated = { updatedDocuments ->
-                                                documents = updatedDocuments
-                                            },
-                                            onPasswordsUpdated = { updatedPasswords ->
-                                                savedPasswords = updatedPasswords
-                                            },
-                                            onSystemPickerStateChanged = { isOpen ->
-                                                isSystemPickerActive = isOpen
                                             }
                                         )
                                     } else {
@@ -357,6 +348,8 @@ class NativeMainActivity : FragmentActivity() {
                                         isFullScreen = isFullScreen,
                                         logs = logs,
                                         legacyPrimaryLogsCount = if (currentVaultMode == VaultMode.DECOY) legacyPrimaryLogsCount else 0,
+                                        documents = documents,
+                                        savedPasswords = savedPasswords,
                                         repository = repository,
                                         streamCryptoEngine = streamCryptoEngine,
                                         mediaEngine = mediaEngine,
@@ -391,6 +384,18 @@ class NativeMainActivity : FragmentActivity() {
                                         onTodosUpdated = { updatedTodos ->
                                             todos = updatedTodos
                                         },
+                                        onDocumentsUpdated = { updatedDocuments ->
+                                            documents = updatedDocuments
+                                        },
+                                        onPasswordsUpdated = { updatedPasswords ->
+                                            savedPasswords = updatedPasswords
+                                        },
+                                        onSystemPickerStateChanged = { isOpen ->
+                                            isSystemPickerActive = isOpen
+                                        },
+                                        onHomepageClockSettingsChanged = {
+                                            clockPrefsVersion += 1
+                                        },
                                         onSwitchedToPrimaryVault = {
                                             onVaultUnlocked(VaultMode.PRIMARY)
                                         },
@@ -399,6 +404,7 @@ class NativeMainActivity : FragmentActivity() {
                                         },
                                         onBack = {
                                             applyPasscodeSecurityFlags(repository.isAppPasscodeProtectionEnabled())
+                                            clockPrefsVersion += 1
                                             currentRoute = NativeScreenRoute.HOME
                                             lifecycleScope.launch {
                                                 savedPasswords = withContext(Dispatchers.IO) {
@@ -1046,14 +1052,17 @@ class NativeMainActivity : FragmentActivity() {
                         }
                     }
 
-                    val sharedBody = shared.text.ifBlank { shared.title }
-                    if (sharedBody.isBlank() && shared.title.isBlank()) {
+                    val sharedBody = listOf(shared.title.trim(), shared.text.trim())
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .joinToString("\n\n")
+                    if (sharedBody.isBlank()) {
                         statusBanner = "Could not import shared file."
                         return@launch
                     }
                     val newNote = QuickNote(
                         id = "qn_share_${now}_${UUID.randomUUID().toString().take(4)}",
-                        title = shared.title.ifBlank { "Shared Note" },
+                        title = "",
                         content = sharedBody,
                         createdAt = now,
                         updatedAt = now,
@@ -1068,7 +1077,7 @@ class NativeMainActivity : FragmentActivity() {
                         updated
                     }
                     quickNotes = nextNotes
-                    statusBanner = "Saved shared quick note \"${newNote.title}\"."
+                    statusBanner = "Saved shared quick note."
                 }
                 return
             }
