@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,8 +37,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
@@ -110,8 +112,11 @@ import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
+import com.likkho.diary.nativeapp.ui.theme.AppThemeCategory
+import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
+import com.likkho.diary.nativeapp.ui.theme.resolveLikkhoPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,6 +134,7 @@ import kotlin.math.roundToLong
 
 enum class SettingsSubPage {
     MAIN,
+    THEMES,
     EVERYDAY_VAULT,
     BACKUP_RESTORE,
     BACKED_UP_DIARIES,
@@ -182,7 +188,7 @@ private fun formatTodoRetentionBadge(days: Int): String = when (days) {
 @Composable
 fun SettingsScreen(
     vaultMode: VaultMode,
-    isDarkTheme: Boolean,
+    themeMode: AppThemeMode = AppThemeMode.LIGHT,
     isFullScreen: Boolean,
     logs: List<DiaryLog>,
     legacyPrimaryLogsCount: Int = 0,
@@ -192,7 +198,7 @@ fun SettingsScreen(
     streamCryptoEngine: StreamCryptoEngine,
     mediaEngine: NativeMediaEngine,
     exportEngine: NativeExportEngine,
-    onToggleDarkTheme: (Boolean) -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleFullScreen: (Boolean) -> Unit,
     onBundleRestored: (VaultBackupBundle) -> Unit,
     onRestoreSingleDiary: (DiaryLog) -> Unit,
@@ -375,6 +381,19 @@ fun SettingsScreen(
     }
 
     when (currentSubPage) {
+        SettingsSubPage.THEMES -> {
+            ThemesSubScreen(
+                selectedThemeMode = themeMode,
+                onSelectTheme = { selected ->
+                    repository.setThemeMode(selected)
+                    onSelectThemeMode(selected)
+                },
+                onBack = { currentSubPage = SettingsSubPage.MAIN },
+                modifier = modifier
+            )
+            return
+        }
+
         SettingsSubPage.EVERYDAY_VAULT -> {
             if (vaultMode == VaultMode.PRIMARY) {
                 EverydayVaultSubScreen(
@@ -909,16 +928,54 @@ fun SettingsScreen(
 
             // Group 1: Appearance
             SettingsGroup(title = "APPEARANCE") {
-                SettingsSwitchRow(
-                    icon = Icons.Outlined.DarkMode,
-                    title = "Dark Theme",
-                    subtitle = "Wikipedia editorial low-glare reading palette",
-                    checked = isDarkTheme,
-                    onCheckedChange = {
-                        repository.setDarkTheme(it)
-                        onToggleDarkTheme(it)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { currentSubPage = SettingsSubPage.THEMES }
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Palette,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Themes",
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = colors.text
+                        )
+                        Text(
+                            text = themeMode.displayName,
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 12.sp,
+                            color = colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                )
+                    Row(
+                        modifier = Modifier
+                            .border(1.dp, colors.border)
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box(modifier = Modifier.size(10.dp).background(colors.bg).border(0.5.dp, colors.hairline))
+                        Box(modifier = Modifier.size(10.dp).background(colors.surface).border(0.5.dp, colors.hairline))
+                        Box(modifier = Modifier.size(10.dp).background(colors.accent))
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 SettingsSwitchRow(
                     icon = Icons.Outlined.Fullscreen,
@@ -1391,6 +1448,218 @@ fun SettingsScreen(
             result = pendingUpdate,
             onDismiss = { updateModalResult = null }
         )
+    }
+}
+
+@Composable
+private fun ThemesSubScreen(
+    selectedThemeMode: AppThemeMode,
+    onSelectTheme: (AppThemeMode) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LikkhoTheme.colors
+    val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
+    val currentHour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+
+    BackHandler { onBack() }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .background(colors.surface)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.text,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = "Themes",
+                    fontFamily = LikkhoFontFamilies.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp,
+                    color = colors.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .background(colors.bg)
+                    .border(1.dp, colors.border)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "${AppThemeMode.entries.size} THEMES",
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    color = colors.accent
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            AppThemeCategory.entries.forEach { category ->
+                val items = remember(category) {
+                    AppThemeMode.entries.filter { it.category == category }
+                }
+                if (items.isNotEmpty()) {
+                    SettingsGroup(title = category.title) {
+                        items.forEachIndexed { index, mode ->
+                            val isSelected = mode == selectedThemeMode
+                            val previewPalette = remember(mode, systemDark, currentHour) {
+                                resolveLikkhoPalette(
+                                    context = context,
+                                    themeMode = mode,
+                                    isSystemDark = systemDark,
+                                    hourOfDay = currentHour
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (isSelected) colors.accent.copy(alpha = 0.08f)
+                                        else colors.bg
+                                    )
+                                    .clickable { onSelectTheme(mode) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                // 2x2 Color Swatch Tile
+                                Column(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .border(
+                                            width = if (isSelected) 1.5.dp else 1.dp,
+                                            color = if (isSelected) colors.accent else previewPalette.border
+                                        )
+                                ) {
+                                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxSize()
+                                                .background(previewPalette.bg)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxSize()
+                                                .background(previewPalette.surface)
+                                        )
+                                    }
+                                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxSize()
+                                                .background(previewPalette.accent)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxSize()
+                                                .background(previewPalette.text)
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = mode.displayName,
+                                        fontFamily = LikkhoFontFamilies.Serif,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        color = if (isSelected) colors.accent else colors.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = mode.subtitle,
+                                        fontFamily = LikkhoFontFamilies.Sans,
+                                        fontSize = 11.sp,
+                                        color = colors.muted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (isSelected) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .background(colors.accent.copy(alpha = 0.12f))
+                                                .border(1.dp, colors.accent)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "ACTIVE",
+                                                fontFamily = LikkhoFontFamilies.Mono,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 9.sp,
+                                                color = colors.accent
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = "Selected",
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (index < items.lastIndex) {
+                                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

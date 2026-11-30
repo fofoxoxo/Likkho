@@ -83,6 +83,10 @@ fun NotesTabScreen(
     onNotesUpdated: (List<QuickNote>) -> Unit,
     datePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_DATE_FORMAT,
     timePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_TIME_FORMAT,
+    onRequestCreateNote: (() -> Unit)? = null,
+    onRequestEditNote: ((QuickNote) -> Unit)? = null,
+    onRequestDeleteNote: ((QuickNote) -> Unit)? = null,
+    externalFeedbackBanner: String? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
@@ -94,6 +98,18 @@ fun NotesTabScreen(
     var editingNote by remember { mutableStateOf<QuickNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
+
+    fun triggerCreateNote() {
+        if (onRequestCreateNote != null) onRequestCreateNote() else isCreatingNote = true
+    }
+
+    fun triggerEditNote(note: QuickNote) {
+        if (onRequestEditNote != null) onRequestEditNote(note) else editingNote = note
+    }
+
+    fun triggerDeleteNote(note: QuickNote) {
+        if (onRequestDeleteNote != null) onRequestDeleteNote(note) else pendingDeleteNote = note
+    }
 
     BackHandler(
         enabled = isCreatingNote || editingNote != null || pendingDeleteNote != null
@@ -146,7 +162,8 @@ fun NotesTabScreen(
             .background(colors.bg)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!feedbackBanner.isNullOrBlank()) {
+            val activeFeedback = externalFeedbackBanner?.takeIf { it.isNotBlank() } ?: feedbackBanner
+            if (!activeFeedback.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -163,7 +180,7 @@ fun NotesTabScreen(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = feedbackBanner!!,
+                        text = activeFeedback,
                         fontFamily = LikkhoFontFamilies.Sans,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -177,7 +194,7 @@ fun NotesTabScreen(
                 NotesEmptyState(
                     hasSearchQuery = searchQuery.trim().isNotEmpty(),
                     searchQuery = searchQuery,
-                    onCreateNote = { isCreatingNote = true },
+                    onCreateNote = { triggerCreateNote() },
                     onPinShortcut = {
                         val pinned = QuickNoteSystemSync.requestPinHomeScreenShortcut(context)
                         feedbackBanner = if (pinned) {
@@ -211,8 +228,8 @@ fun NotesTabScreen(
                             note = note,
                             datePattern = datePattern,
                             timePattern = timePattern,
-                            onEdit = { editingNote = note },
-                            onDelete = { pendingDeleteNote = note }
+                            onEdit = { triggerEditNote(note) },
+                            onDelete = { triggerDeleteNote(note) }
                         )
                     }
                 }
@@ -228,7 +245,7 @@ fun NotesTabScreen(
                 .shadow(4.dp, RectangleShape)
                 .background(colors.accent)
                 .border(LikkhoHairlineBorder, colors.accentHover, RectangleShape)
-                .clickable { isCreatingNote = true }
+                .clickable { triggerCreateNote() }
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)

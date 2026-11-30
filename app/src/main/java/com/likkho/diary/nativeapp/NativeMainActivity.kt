@@ -31,12 +31,14 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -71,13 +73,18 @@ import com.likkho.diary.nativeapp.ui.screens.SecretWritingScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsSubPage
 import com.likkho.diary.nativeapp.ui.screens.TodoModal
+import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
+import com.likkho.diary.nativeapp.ui.theme.isSystemDarkConfiguration
+import com.likkho.diary.nativeapp.ui.theme.resolveLikkhoPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -112,7 +119,8 @@ class NativeMainActivity : FragmentActivity() {
 
     // Core UI State (Compose-observed)
     private var isHydratingVault by mutableStateOf(false)
-    private var isDarkTheme by mutableStateOf(false)
+    private var appThemeMode by mutableStateOf(AppThemeMode.LIGHT)
+    private var currentHourOfDay by mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
     private var isFullScreen by mutableStateOf(false)
     private var isLocked by mutableStateOf(true)
     private var currentVaultMode by mutableStateOf(VaultMode.PRIMARY)
@@ -158,20 +166,26 @@ class NativeMainActivity : FragmentActivity() {
     private lateinit var notifPermissionLauncher: ActivityResultLauncher<String>
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Prevent Android system dark mode from overriding Likkho's explicit Light/Dark bar styling
-        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
+        // Follow system dark configuration so System / Auto and Dynamic Color themes track OS dark mode accurately
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 
         repository = NativeVaultRepository(applicationContext)
         mediaEngine = NativeMediaEngine(applicationContext, repository)
         streamCryptoEngine = StreamCryptoEngine(applicationContext, repository)
         exportEngine = NativeExportEngine(applicationContext, repository, mediaEngine)
 
-        isDarkTheme = repository.isDarkTheme()
+        appThemeMode = repository.getThemeMode()
+        currentHourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         isFullScreen = repository.isFullScreenEnabled()
 
-        val initialBgHex = if (isDarkTheme) "#101418" else "#ffffff"
+        val initialPalette = resolveLikkhoPalette(
+            context = applicationContext,
+            themeMode = appThemeMode,
+            isSystemDark = isSystemDarkConfiguration(applicationContext),
+            hourOfDay = currentHourOfDay
+        )
         runCatching {
-            window?.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor(initialBgHex)))
+            window?.setBackgroundDrawable(ColorDrawable(initialPalette.bg.toArgb()))
         }
 
         super.onCreate(savedInstanceState)
@@ -180,7 +194,7 @@ class NativeMainActivity : FragmentActivity() {
         val passcodeProtected = repository.isPasscodeProtectionFastHint()
 
         initPermissionLaunchers()
-        applySystemBarsAndFullScreen(isDarkTheme, isFullScreen)
+        applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
         applyPasscodeSecurityFlags(passcodeProtected)
 
         parseIncomingIntent(intent)
@@ -195,7 +209,23 @@ class NativeMainActivity : FragmentActivity() {
         }
 
         setContent {
-            LikkhoTheme(darkTheme = isDarkTheme) {
+            LaunchedEffect(appThemeMode) {
+                if (appThemeMode == AppThemeMode.TIME_OF_DAY) {
+                    while (true) {
+                        val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                        if (nowHour != currentHourOfDay) {
+                            currentHourOfDay = nowHour
+                            applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
+                        }
+                        delay(60_000L)
+                    }
+                }
+            }
+
+            LikkhoTheme(
+                themeMode = appThemeMode,
+                currentHourOfDay = currentHourOfDay
+            ) {
                 val rootColors = LikkhoTheme.colors
                 Box(
                     modifier = Modifier
@@ -344,7 +374,7 @@ class NativeMainActivity : FragmentActivity() {
                                 NativeScreenRoute.SETTINGS -> {
                                     SettingsScreen(
                                         vaultMode = currentVaultMode,
-                                        isDarkTheme = isDarkTheme,
+                                        themeMode = appThemeMode,
                                         isFullScreen = isFullScreen,
                                         logs = logs,
                                         legacyPrimaryLogsCount = if (currentVaultMode == VaultMode.DECOY) legacyPrimaryLogsCount else 0,
@@ -354,15 +384,15 @@ class NativeMainActivity : FragmentActivity() {
                                         streamCryptoEngine = streamCryptoEngine,
                                         mediaEngine = mediaEngine,
                                         exportEngine = exportEngine,
-                                        onToggleDarkTheme = { enabled ->
-                                            isDarkTheme = enabled
-                                            repository.setDarkTheme(enabled)
-                                            applySystemBarsAndFullScreen(enabled, isFullScreen)
+                                        onSelectThemeMode = { selectedMode ->
+                                            appThemeMode = selectedMode
+                                            repository.setThemeMode(selectedMode)
+                                            applySystemBarsAndFullScreen(selectedMode, isFullScreen)
                                         },
                                         onToggleFullScreen = { enabled ->
                                             isFullScreen = enabled
                                             repository.setFullScreenEnabled(enabled)
-                                            applySystemBarsAndFullScreen(isDarkTheme, enabled)
+                                            applySystemBarsAndFullScreen(appThemeMode, enabled)
                                         },
                                         onBundleRestored = { bundle ->
                                             applyRestoredBackupBundle(bundle)
@@ -479,7 +509,8 @@ class NativeMainActivity : FragmentActivity() {
         currentInstance = this
         isSystemPickerActive = false
         hideRecentsPrivacyShield()
-        applySystemBarsAndFullScreen(isDarkTheme, isFullScreen)
+        currentHourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
         applyPasscodeSecurityFlags(repository.isAppPasscodeProtectionEnabled())
 
         checkPendingTodoDoneFromNotification()
@@ -513,7 +544,7 @@ class NativeMainActivity : FragmentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        applySystemBarsAndFullScreen(isDarkTheme, isFullScreen)
+        applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
     }
 
     override fun onDestroy() {
@@ -692,7 +723,7 @@ class NativeMainActivity : FragmentActivity() {
         cancelAllLoadedReminders()
         TodoNotificationScheduler.cancelAllActiveNotifications(this, todos)
         QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this, quickNotes)
-        isDarkTheme = false
+        appThemeMode = AppThemeMode.LIGHT
         isFullScreen = false
         logs = emptyList()
         legacyPrimaryLogsCount = 0
@@ -707,7 +738,7 @@ class NativeMainActivity : FragmentActivity() {
         currentVaultMode = VaultMode.PRIMARY
         currentRoute = NativeScreenRoute.HOME
         isLocked = false
-        applySystemBarsAndFullScreen(false, false)
+        applySystemBarsAndFullScreen(AppThemeMode.LIGHT, false)
         applyPasscodeSecurityFlags(false)
         statusBanner = "All Likkho vault data cleared."
     }
@@ -1292,7 +1323,7 @@ class NativeMainActivity : FragmentActivity() {
 
     // ==================== Window System Bars, Fullscreen & Privacy Shield ====================
 
-    private fun applySystemBarsAndFullScreen(dark: Boolean, fullScreen: Boolean) {
+    private fun applySystemBarsAndFullScreen(themeMode: AppThemeMode, fullScreen: Boolean) {
         mainHandler.post {
             runCatching {
                 val win = window ?: return@runCatching
@@ -1302,13 +1333,18 @@ class NativeMainActivity : FragmentActivity() {
                 }
                 WindowCompat.setDecorFitsSystemWindows(win, false)
 
-                val navHex = if (dark) "#101418" else "#ffffff"
-                val navColor = AndroidColor.parseColor(navHex)
+                val palette = resolveLikkhoPalette(
+                    context = this,
+                    themeMode = themeMode,
+                    isSystemDark = isSystemDarkConfiguration(this),
+                    hourOfDay = currentHourOfDay
+                )
+                val navColor = palette.bg.toArgb()
 
                 @Suppress("DEPRECATION")
                 win.statusBarColor = AndroidColor.TRANSPARENT
                 @Suppress("DEPRECATION")
-                win.navigationBarColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || dark) {
+                win.navigationBarColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || palette.isDark) {
                     AndroidColor.TRANSPARENT
                 } else {
                     AndroidColor.parseColor("#80000000")
@@ -1325,8 +1361,8 @@ class NativeMainActivity : FragmentActivity() {
                 }
 
                 val controller = WindowCompat.getInsetsController(win, decor)
-                controller.isAppearanceLightStatusBars = !dark
-                controller.isAppearanceLightNavigationBars = !dark
+                controller.isAppearanceLightStatusBars = !palette.isDark
+                controller.isAppearanceLightNavigationBars = !palette.isDark
 
                 if (fullScreen) {
                     controller.systemBarsBehavior =

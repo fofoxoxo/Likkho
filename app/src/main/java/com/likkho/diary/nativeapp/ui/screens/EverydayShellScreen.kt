@@ -139,6 +139,8 @@ fun EverydayShellScreen(
 ) {
     val colors = LikkhoTheme.colors
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -146,6 +148,32 @@ fun EverydayShellScreen(
     var showTodosSheet by rememberSaveable { mutableStateOf(false) }
     var isTodosSearchOpen by rememberSaveable { mutableStateOf(false) }
     var todosSearchQuery by rememberSaveable { mutableStateOf("") }
+
+    var isCreatingNote by remember { mutableStateOf(false) }
+    var editingNote by remember { mutableStateOf<QuickNote?>(null) }
+    var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
+    var noteFeedbackBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(noteFeedbackBanner) {
+        if (noteFeedbackBanner != null) {
+            delay(2800L)
+            noteFeedbackBanner = null
+        }
+    }
+
+    fun persistNotesSilently(
+        nextNotes: List<QuickNote>,
+        feedback: String?
+    ) {
+        onQuickNotesUpdated(nextNotes)
+        scope.launch(Dispatchers.IO) {
+            repository.saveQuickNotes(VaultMode.PRIMARY, nextNotes)
+            QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(context, nextNotes)
+        }
+        if (!feedback.isNullOrBlank()) {
+            noteFeedbackBanner = feedback
+        }
+    }
 
     var datePattern by remember(clockPrefsVersion) { mutableStateOf(repository.getHomepageDateFormat()) }
     var timePattern by remember(clockPrefsVersion) { mutableStateOf(repository.getHomepageTimeFormat()) }
@@ -192,9 +220,14 @@ fun EverydayShellScreen(
     }
 
     BackHandler(
-        enabled = showTodosSheet || isSearchOpen
+        enabled = pendingDeleteNote != null || isCreatingNote || editingNote != null || showTodosSheet || isSearchOpen
     ) {
         when {
+            pendingDeleteNote != null -> pendingDeleteNote = null
+            isCreatingNote || editingNote != null -> {
+                isCreatingNote = false
+                editingNote = null
+            }
             showTodosSheet -> {
                 if (isTodosSearchOpen) {
                     isTodosSearchOpen = false
@@ -327,9 +360,86 @@ fun EverydayShellScreen(
                         onNotesUpdated = onQuickNotesUpdated,
                         datePattern = datePattern,
                         timePattern = timePattern,
+                        onRequestCreateNote = { isCreatingNote = true },
+                        onRequestEditNote = { note -> editingNote = note },
+                        onRequestDeleteNote = { note -> pendingDeleteNote = note },
+                        externalFeedbackBanner = noteFeedbackBanner,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
+            }
+        }
+
+        if (isCreatingNote || editingNote != null) {
+            QuickNoteModal(
+                initialNote = editingNote,
+                onDismiss = {
+                    isCreatingNote = false
+                    editingNote = null
+                },
+                onSave = { saved ->
+                    val cleanSaved = saved.copy(
+                        isChecklist = false,
+                        items = emptyList(),
+                        isDone = false,
+                        isPinnedToNotification = false
+                    )
+                    val exists = quickNotes.any { it.id == cleanSaved.id }
+                    val nextNotes = if (exists) {
+                        quickNotes.map { if (it.id == cleanSaved.id) cleanSaved else it }
+                    } else {
+                        listOf(cleanSaved) + quickNotes
+                    }
+                    persistNotesSilently(
+                        nextNotes = nextNotes,
+                        feedback = "Quick Note saved."
+                    )
+                    isCreatingNote = false
+                    editingNote = null
+                }
+            )
+        }
+
+        pendingDeleteNote?.let { target ->
+            val previewLabel = target.title.trim()
+                .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+                ?: target.content.trim().lineSequence().firstOrNull()?.take(36)?.takeIf { it.isNotBlank() }
+                ?: "this note"
+            LikkhoHairlineDialog(
+                onDismissRequest = { pendingDeleteNote = null },
+                title = "Delete Note",
+                leadingIcon = Icons.Outlined.WarningAmber,
+                leadingIconTint = colors.crimson,
+                borderColor = colors.crimson,
+                maxWidth = 380.dp,
+                footer = {
+                    LikkhoDialogOutlineButton(
+                        text = "Cancel",
+                        onClick = { pendingDeleteNote = null }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LikkhoDialogPrimaryButton(
+                        text = "Delete",
+                        bgColor = colors.crimson,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val remaining = quickNotes.filterNot { it.id == target.id }
+                            persistNotesSilently(
+                                nextNotes = remaining,
+                                feedback = "Deleted note."
+                            )
+                            pendingDeleteNote = null
+                        }
+                    )
+                }
+            ) {
+                Text(
+                    text = "Delete \"$previewLabel\" permanently?",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = colors.text
+                )
             }
         }
 
@@ -443,10 +553,14 @@ private fun EverydayDateTimeBox(
         ) {
             Text(
                 text = formattedDate,
-                fontFamily = LikkhoFontFamilies.Serif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
-                color = colors.muted,
+                style = TextStyle(
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp,
+                    letterSpacing = 0.2.sp,
+                    color = colors.muted,
+                    fontFeatureSettings = "tnum"
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)

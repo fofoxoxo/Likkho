@@ -28,6 +28,8 @@ import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.TrackerDayEntry
 import com.likkho.diary.nativeapp.model.VaultConfig
 import com.likkho.diary.nativeapp.model.VaultMode
+import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
+import com.likkho.diary.nativeapp.ui.theme.resolveLikkhoPalette
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -1410,12 +1412,26 @@ class NativeVaultRepository(context: Context) {
         safPrefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).apply()
     }
 
-    fun isDarkTheme(): Boolean = safPrefs.getBoolean(KEY_DARK_THEME, false)
+    fun isDarkTheme(): Boolean = getThemeMode().let { mode ->
+        resolveLikkhoPalette(appContext, mode).isDark
+    }
 
     fun setDarkTheme(isDark: Boolean) {
+        setThemeMode(if (isDark) AppThemeMode.DARK else AppThemeMode.LIGHT)
+    }
+
+    fun getThemeMode(): AppThemeMode {
+        val raw = safPrefs.getString(KEY_THEME_MODE, null)
+        AppThemeMode.fromStorageKey(raw)?.let { return it }
+        return if (safPrefs.getBoolean(KEY_DARK_THEME, false)) AppThemeMode.DARK else AppThemeMode.LIGHT
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        val resolvedDark = resolveLikkhoPalette(appContext, mode).isDark
         safPrefs.edit()
-            .putBoolean(KEY_DARK_THEME, isDark)
-            .putBoolean(KEY_DARK_ICONS_ON_LIGHT, !isDark)
+            .putString(KEY_THEME_MODE, mode.storageKey)
+            .putBoolean(KEY_DARK_THEME, resolvedDark)
+            .putBoolean(KEY_DARK_ICONS_ON_LIGHT, !resolvedDark)
             .apply()
     }
 
@@ -1630,6 +1646,7 @@ class NativeVaultRepository(context: Context) {
         private const val KEY_PASSCODE_PROTECTED = "app_passcode_protection_enabled"
         private const val KEY_BIOMETRIC_ENABLED = "native_biometric_unlock_enabled"
         private const val KEY_DARK_THEME = "native_dark_theme_enabled"
+        private const val KEY_THEME_MODE = "native_app_theme_mode"
         private const val KEY_DARK_ICONS_ON_LIGHT = "saved_dark_icons_on_light"
         private const val KEY_FULLSCREEN_ENABLED = "saved_fullscreen_enabled"
         private const val KEY_TODO_RETENTION_DAYS = "everyday_todo_retention_days"
