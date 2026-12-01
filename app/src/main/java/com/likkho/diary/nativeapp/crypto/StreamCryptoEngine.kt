@@ -41,6 +41,7 @@ import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Arrays
 import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
@@ -366,7 +367,9 @@ class StreamCryptoEngine(
         }
         return try {
             cipher.doFinal(cipherBytes)
-        } catch (badTag: AEADBadTagException) {
+        } catch (_: AEADBadTagException) {
+            throw InvalidEncryptionKeyException()
+        } catch (_: BadPaddingException) {
             throw InvalidEncryptionKeyException()
         }
     }
@@ -556,6 +559,7 @@ class StreamCryptoEngine(
             } ?: false
         }.getOrDefault(false)
 
+        var finalFileUri = fileUri
         if (!wroteInPlace) {
             // Safe fallback for SAF providers without random-access "rw": copy payload bytes untouched
             val cfg = VaultConfig.forMode(vaultMode)
@@ -590,7 +594,7 @@ class StreamCryptoEngine(
                 } ?: throw IOException("Unable to read source backup.")
 
                 runCatching { DocumentsContract.deleteDocument(resolver, fileUri) }
-                DocumentsContract.renameDocument(resolver, tmpUri, cfg.dbFilename)
+                finalFileUri = DocumentsContract.renameDocument(resolver, tmpUri, cfg.dbFilename)
                     ?: throw IOException("Failed to finalize re-keyed backup.")
             } catch (err: Throwable) {
                 runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
@@ -600,7 +604,7 @@ class StreamCryptoEngine(
 
         val keyHash = repository.setEncryptionKeyPassphrase(vaultMode, cleanNew)
         val existingMeta = repository.loadBackupMetadata(vaultMode)
-        val fileSize = queryUriSize(resolver, fileUri).takeIf { it > 0L } ?: existingMeta.sizeBytes
+        val fileSize = queryUriSize(resolver, finalFileUri).takeIf { it > 0L } ?: existingMeta.sizeBytes
         val updatedMeta = existingMeta.copy(
             exists = true,
             sizeBytes = fileSize,
@@ -610,6 +614,117 @@ class StreamCryptoEngine(
         )
         repository.saveBackupMetadata(vaultMode, updatedMeta)
         return updatedMeta
+    }
+
+    /**
+     * Verifies a candidate Personal Encryption Key against an existing SAF backup file
+     * (supports Hybrid v3 header slot, legacy v1/v2 stream first frame, and legacy JSON envelope)
+     * without extracting or modifying any vault media.
+     */
+    fun verifyExistingBackupPassphrase(
+        vaultMode: VaultMode,
+        passphrase: String,
+        treeUri: Uri? = repository.getSafTreeUri(vaultMode)
+    ) {
+        val cleanKey = passphrase.trim()
+        require(treeUri != null) { "Backup folder is not selected." }
+        val resolver = appContext.contentResolver
+        val fileUri = resolveSafBackupFileUri(resolver, treeUri, vaultMode)
+            ?: throw IncompleteBackupException("No backup file found.")
+
+        val rawStream = resolver.openInputStream(fileUri)
+            ?: throw IOException("Unable to open backup file.")
+        rawStream.use { stream ->
+            val buffered = BufferedInputStream(stream, IO_BUFFER_SIZE)
+            val pushback = PushbackInputStream(buffered, HEADER_V3_SIZE + 16)
+            val probe = ByteArray(44)
+            val probeLen = readExactUpTo(pushback, probe)
+            if (probeLen <= 0) {
+                throw IncompleteBackupException("Backup file is empty.")
+            }
+            pushback.unread(probe, 0, probeLen)
+
+            if (isV3Magic(probe, probeLen)) {
+                if (cleanKey.isEmpty()) {
+                    throw InvalidEncryptionKeyException("Personal Encryption Key required.")
+                }
+                val header = ByteArray(HEADER_V3_SIZE)
+                DataInputStream(pushback).readFully(header)
+                val (fmkBytes, _) = unwrapFmkFromV3Header(header, vaultMode, cleanKey)
+                Arrays.fill(fmkBytes, 0.toByte())
+                return
+            }
+
+            if (isChunkedStreamMagic(probe, probeLen)) {
+                if (cleanKey.isEmpty()) {
+                    throw InvalidEncryptionKeyException("Encryption Key required to unlock this backup.")
+                }
+                val dataIn = DataInputStream(pushback)
+                val first42 = ByteArray(42)
+                try {
+                    dataIn.readFully(first42)
+                } catch (_: EOFException) {
+                    throw IncompleteBackupException("Backup header is truncated.")
+                }
+                val version = ((first42[8].toInt() and 0xFF) shl 8) or (first42[9].toInt() and 0xFF)
+                val isV1 = version == 1 || first42[7] == 0x31.toByte()
+                val salt = first42.copyOfRange(10, 26)
+                val iterationsRaw = ByteBuffer.wrap(first42, 26, 4).order(ByteOrder.BIG_ENDIAN).int
+                val iterations = if (iterationsRaw > 0) iterationsRaw else 100_000
+                val digestName = if (isV1) {
+                    "SHA-256"
+                } else {
+                    dataIn.readFully(ByteArray(2))
+                    if ((first42[30].toInt() and 0xFF) == 2) "SHA-512" else "SHA-256"
+                }
+                val aesKey = deriveStreamAesKey(
+                    passphrase = cleanKey,
+                    salt = salt,
+                    vaultMode = vaultMode,
+                    customIterations = iterations,
+                    customDigestName = digestName
+                )
+                val firstByte = dataIn.read()
+                if (firstByte == -1) {
+                    throw IncompleteBackupException("Backup file contains no encrypted records.")
+                }
+                val recordType = firstByte.toByte()
+                val idLen = dataIn.readUnsignedShort()
+                if (idLen > MAX_HEADER_STR_BYTES) {
+                    throw IncompleteBackupException("Backup frame header corrupted.")
+                }
+                val idBytes = ByteArray(idLen).also { dataIn.readFully(it) }
+                val chunkIndex = dataIn.readInt()
+                val totalChunks = dataIn.readInt()
+                val mimeLen = dataIn.readUnsignedShort()
+                if (mimeLen > MAX_HEADER_STR_BYTES) {
+                    throw IncompleteBackupException("Backup frame header corrupted.")
+                }
+                dataIn.readFully(ByteArray(mimeLen))
+                val chunkIv = ByteArray(12).also { dataIn.readFully(it) }
+                val cipherLen = dataIn.readInt()
+                if (cipherLen < 16 || cipherLen > MAX_FRAME_CIPHER_BYTES) {
+                    throw IncompleteBackupException("Backup frame corrupted.")
+                }
+                val cipherBytes = ByteArray(cipherLen).also { dataIn.readFully(it) }
+                val aad = buildChunkAad(recordType, chunkIndex, totalChunks, idBytes)
+                decryptGcmFrameData(aesKey, chunkIv, aad, cipherBytes)
+                return
+            }
+
+            if (cleanKey.isEmpty()) {
+                throw InvalidEncryptionKeyException("Personal Encryption Key required for legacy backup.")
+            }
+            val rawJson = String(pushback.readBytes(), StandardCharsets.UTF_8)
+            decryptLegacyEnvelopeBundle(
+                rawEnvelope = rawJson,
+                passphrase = cleanKey,
+                vaultMode = vaultMode,
+                writeMediaToDisk = false,
+                targetImageDir = repository.mediaImagesDir,
+                targetAudioDir = repository.mediaAudioDir
+            )
+        }
     }
 
     fun backupVaultToOutputStream(
