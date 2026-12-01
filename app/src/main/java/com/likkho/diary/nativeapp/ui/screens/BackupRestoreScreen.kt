@@ -256,6 +256,7 @@ fun BackupRestoreScreen(
     val requiresCurrentKeyForUpdate = existingBackupLockedByUserKey || hasPersonalKeySaved
 
     fun handleApplyOrSavePersonalKey() {
+        if (isBusy) return
         val trimmedNew = newKey.trim()
         if (trimmedNew.length < 4) {
             statusBanner = BackupStatusBanner(
@@ -273,174 +274,90 @@ fun BackupRestoreScreen(
         }
 
         scope.launch {
-            val rem = withContext(Dispatchers.IO) {
-                repository.getRemainingPasscodeCooldownSeconds()
-            }
-            if (rem > 0) {
-                cooldownSec = rem
-                statusBanner = BackupStatusBanner(
-                    BackupStatusType.ERROR,
-                    "Too many wrong attempts. Please wait ${rem}s."
-                )
-                return@launch
-            }
-
-            val freshState = repository.getSafFolderLinkState(vaultMode)
-            safLinkState = freshState
-            val uri = freshState.treeUri
-            val freshInspect = if (uri != null) {
-                withContext(Dispatchers.IO) {
-                    streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+            isLockingKey = true
+            statusBanner = null
+            try {
+                val rem = withContext(Dispatchers.IO) {
+                    repository.getRemainingPasscodeCooldownSeconds()
                 }
-            } else {
-                null
-            }
-            safInspect = freshInspect
-
-            val freshHasSavedKey = withContext(Dispatchers.IO) {
-                !repository.getEncryptionKeyHintHash(vaultMode).isNullOrBlank()
-            }
-            val existingLockedOnDisk = freshInspect?.let { it.exists && it.requiresCustomKey } == true
-            val needsCurrentKey = existingLockedOnDisk || freshHasSavedKey
-            val oldKeyTrimmed = currentPersonalKeyForRekey.trim()
-
-            if (needsCurrentKey && oldKeyTrimmed.isEmpty()) {
-                statusBanner = BackupStatusBanner(
-                    BackupStatusType.ERROR,
-                    "Enter your current Personal Key to update it."
-                )
-                return@launch
-            }
-
-            val canRekeyV3 = uri != null && freshInspect != null && freshInspect.exists && freshInspect.formatVersion >= 3
-            val isLegacyLockedOnDisk = uri != null && freshInspect != null && freshInspect.exists && freshInspect.formatVersion < 3
-
-            if (canRekeyV3) {
-                val inspect = freshInspect!!
-                isLockingKey = true
-                statusBanner = null
-                try {
-                    if (!inspect.requiresCustomKey && freshHasSavedKey) {
-                        val matchesSaved = withContext(Dispatchers.IO) {
-                            repository.verifyEncryptionKeyPassphrase(vaultMode, oldKeyTrimmed)
-                        }
-                        if (!matchesSaved) {
-                            throw InvalidEncryptionKeyException("Current Personal Key is incorrect.")
-                        }
-                    }
-
-                    val updatedMeta = withContext(Dispatchers.IO) {
-                        streamCryptoEngine.applyPersonalKeyToExistingBackup(
-                            vaultMode = vaultMode,
-                            newPassphrase = trimmedNew,
-                            currentPassphrase = if (inspect.requiresCustomKey) oldKeyTrimmed else "",
-                            treeUri = uri
-                        )
-                    }
-                    withContext(Dispatchers.IO) { repository.resetPasscodeFailures() }
-                    savedKeyHash = updatedMeta.keyHintHash
-                    usePersonalKeyMode = true
-                    backupMeta = updatedMeta
-                    backupPassphrase = trimmedNew
-                    currentPersonalKeyForRekey = ""
-                    newKey = ""
-                    confirmKey = ""
-                    showPostBackupKeyPrompt = false
-                    refreshInspect()
+                if (rem > 0) {
+                    cooldownSec = rem
                     statusBanner = BackupStatusBanner(
-                        BackupStatusType.SUCCESS,
-                        if (inspect.requiresCustomKey) {
-                            "Personal Encryption Key updated on existing backup."
-                        } else {
-                            "Existing backup is now locked with your Personal Encryption Key."
-                        }
+                        BackupStatusType.ERROR,
+                        "Too many wrong attempts. Please wait ${rem}s."
                     )
-                } catch (badKey: InvalidEncryptionKeyException) {
-                    val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
-                    statusBanner = if (fail.cooldownSeconds > 0) {
-                        cooldownSec = fail.cooldownSeconds
-                        BackupStatusBanner(
-                            BackupStatusType.ERROR,
-                            "Current key is incorrect. Locked for ${fail.cooldownSeconds}s."
-                        )
-                    } else {
-                        BackupStatusBanner(BackupStatusType.ERROR, badKey.message ?: "Current key is incorrect.")
-                    }
-                } catch (err: Throwable) {
-                    if (err is SecurityException || err.cause is SecurityException) {
-                        safLinkState = repository.getSafFolderLinkState(vaultMode)
-                        statusBanner = BackupStatusBanner(
-                            BackupStatusType.ERROR,
-                            "Folder access was revoked or unavailable. Please re-link your Backup Folder."
-                        )
-                    } else {
-                        statusBanner = BackupStatusBanner(
-                            BackupStatusType.ERROR,
-                            err.message ?: "Unable to lock backup with Personal Key."
-                        )
-                    }
-                } finally {
-                    isLockingKey = false
+                    return@launch
                 }
-            } else if (isLegacyLockedOnDisk) {
-                isLockingKey = true
-                statusBanner = null
-                try {
+
+                val freshState = repository.getSafFolderLinkState(vaultMode)
+                safLinkState = freshState
+                val uri = freshState.treeUri
+                val freshInspect = if (uri != null) {
                     withContext(Dispatchers.IO) {
-                        streamCryptoEngine.verifyExistingBackupPassphrase(
-                            vaultMode = vaultMode,
-                            passphrase = oldKeyTrimmed,
-                            treeUri = uri
-                        )
+                        streamCryptoEngine.inspectSafBackup(vaultMode, uri)
                     }
-                    val hash = withContext(Dispatchers.IO) {
-                        repository.resetPasscodeFailures()
-                        repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
-                    }
-                    savedKeyHash = hash
-                    usePersonalKeyMode = true
-                    backupPassphrase = trimmedNew
-                    currentPersonalKeyForRekey = ""
-                    newKey = ""
-                    confirmKey = ""
-                    showPostBackupKeyPrompt = false
-                    statusBanner = BackupStatusBanner(
-                        BackupStatusType.SUCCESS,
-                        "Personal Key updated. Tap 'Backup with Personal Key' to upgrade the legacy backup file."
-                    )
-                } catch (badKey: InvalidEncryptionKeyException) {
-                    val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
-                    statusBanner = if (fail.cooldownSeconds > 0) {
-                        cooldownSec = fail.cooldownSeconds
-                        BackupStatusBanner(
-                            BackupStatusType.ERROR,
-                            "Current key is incorrect. Locked for ${fail.cooldownSeconds}s."
-                        )
-                    } else {
-                        BackupStatusBanner(BackupStatusType.ERROR, badKey.message ?: "Current key is incorrect.")
-                    }
-                } catch (err: Throwable) {
-                    if (err is SecurityException || err.cause is SecurityException) {
-                        safLinkState = repository.getSafFolderLinkState(vaultMode)
-                        statusBanner = BackupStatusBanner(
-                            BackupStatusType.ERROR,
-                            "Folder access was revoked or unavailable. Please re-link your Backup Folder."
-                        )
-                    } else {
-                        statusBanner = BackupStatusBanner(
-                            BackupStatusType.ERROR,
-                            err.message ?: "Unable to verify existing backup key."
-                        )
-                    }
-                } finally {
-                    isLockingKey = false
+                } else {
+                    null
                 }
-            } else {
-                if (freshHasSavedKey) {
-                    val matchesSaved = withContext(Dispatchers.IO) {
-                        repository.verifyEncryptionKeyPassphrase(vaultMode, oldKeyTrimmed)
-                    }
-                    if (!matchesSaved) {
+                safInspect = freshInspect
+
+                val freshHasSavedKey = withContext(Dispatchers.IO) {
+                    !repository.getEncryptionKeyHintHash(vaultMode).isNullOrBlank()
+                }
+                val existingLockedOnDisk = freshInspect?.let { it.exists && it.requiresCustomKey } == true
+                val needsCurrentKey = existingLockedOnDisk || freshHasSavedKey
+                val oldKeyTrimmed = currentPersonalKeyForRekey.trim()
+
+                if (needsCurrentKey && oldKeyTrimmed.isEmpty()) {
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.ERROR,
+                        "Enter your current Personal Key to update it."
+                    )
+                    return@launch
+                }
+
+                val canRekeyStream = uri != null && freshInspect != null && freshInspect.exists && freshInspect.formatVersion >= 1
+                val isLegacyJsonOnDisk = uri != null && freshInspect != null && freshInspect.exists && freshInspect.formatVersion == 0
+
+                if (canRekeyStream) {
+                    val inspect = freshInspect!!
+                    try {
+                        if (!inspect.requiresCustomKey && freshHasSavedKey) {
+                            val matchesSaved = withContext(Dispatchers.IO) {
+                                repository.verifyEncryptionKeyPassphrase(vaultMode, oldKeyTrimmed)
+                            }
+                            if (!matchesSaved) {
+                                throw InvalidEncryptionKeyException("Current Personal Key is incorrect.")
+                            }
+                        }
+
+                        val updatedMeta = withContext(Dispatchers.IO) {
+                            streamCryptoEngine.applyPersonalKeyToExistingBackup(
+                                vaultMode = vaultMode,
+                                newPassphrase = trimmedNew,
+                                currentPassphrase = if (inspect.requiresCustomKey) oldKeyTrimmed else "",
+                                treeUri = uri
+                            )
+                        }
+                        withContext(Dispatchers.IO) { repository.resetPasscodeFailures() }
+                        savedKeyHash = updatedMeta.keyHintHash
+                        usePersonalKeyMode = true
+                        backupMeta = updatedMeta
+                        backupPassphrase = trimmedNew
+                        currentPersonalKeyForRekey = ""
+                        newKey = ""
+                        confirmKey = ""
+                        showPostBackupKeyPrompt = false
+                        refreshInspect()
+                        statusBanner = BackupStatusBanner(
+                            BackupStatusType.SUCCESS,
+                            if (inspect.requiresCustomKey) {
+                                "Personal Encryption Key updated on existing backup."
+                            } else {
+                                "Existing backup is now locked with your Personal Encryption Key."
+                            }
+                        )
+                    } catch (badKey: InvalidEncryptionKeyException) {
                         val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
                         statusBanner = if (fail.cooldownSeconds > 0) {
                             cooldownSec = fail.cooldownSeconds
@@ -449,30 +366,119 @@ fun BackupRestoreScreen(
                                 "Current key is incorrect. Locked for ${fail.cooldownSeconds}s."
                             )
                         } else {
-                            BackupStatusBanner(BackupStatusType.ERROR, "Current key is incorrect.")
+                            BackupStatusBanner(BackupStatusType.ERROR, badKey.message ?: "Current key is incorrect.")
                         }
-                        return@launch
+                    } catch (err: Throwable) {
+                        if (err is SecurityException || err.cause is SecurityException) {
+                            safLinkState = repository.getSafFolderLinkState(vaultMode)
+                            statusBanner = BackupStatusBanner(
+                                BackupStatusType.ERROR,
+                                "Folder access was revoked or unavailable. Please re-link your Backup Folder."
+                            )
+                        } else {
+                            statusBanner = BackupStatusBanner(
+                                BackupStatusType.ERROR,
+                                err.message ?: "Unable to lock backup with Personal Key."
+                            )
+                        }
+                    }
+                } else if (isLegacyJsonOnDisk) {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            streamCryptoEngine.verifyExistingBackupPassphrase(
+                                vaultMode = vaultMode,
+                                passphrase = oldKeyTrimmed,
+                                treeUri = uri
+                            )
+                        }
+                        val hash = withContext(Dispatchers.IO) {
+                            repository.resetPasscodeFailures()
+                            repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
+                        }
+                        savedKeyHash = hash
+                        usePersonalKeyMode = true
+                        backupPassphrase = trimmedNew
+                        currentPersonalKeyForRekey = ""
+                        newKey = ""
+                        confirmKey = ""
+                        showPostBackupKeyPrompt = false
+                        statusBanner = BackupStatusBanner(
+                            BackupStatusType.SUCCESS,
+                            "Personal Key updated. Tap 'Backup with Personal Key' to upgrade the legacy backup file."
+                        )
+                    } catch (badKey: InvalidEncryptionKeyException) {
+                        val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
+                        statusBanner = if (fail.cooldownSeconds > 0) {
+                            cooldownSec = fail.cooldownSeconds
+                            BackupStatusBanner(
+                                BackupStatusType.ERROR,
+                                "Current key is incorrect. Locked for ${fail.cooldownSeconds}s."
+                            )
+                        } else {
+                            BackupStatusBanner(BackupStatusType.ERROR, badKey.message ?: "Current key is incorrect.")
+                        }
+                    } catch (err: Throwable) {
+                        if (err is SecurityException || err.cause is SecurityException) {
+                            safLinkState = repository.getSafFolderLinkState(vaultMode)
+                            statusBanner = BackupStatusBanner(
+                                BackupStatusType.ERROR,
+                                "Folder access was revoked or unavailable. Please re-link your Backup Folder."
+                            )
+                        } else {
+                            statusBanner = BackupStatusBanner(
+                                BackupStatusType.ERROR,
+                                err.message ?: "Unable to verify existing backup key."
+                            )
+                        }
+                    }
+                } else {
+                    try {
+                        if (freshHasSavedKey) {
+                            val matchesSaved = withContext(Dispatchers.IO) {
+                                repository.verifyEncryptionKeyPassphrase(vaultMode, oldKeyTrimmed)
+                            }
+                            if (!matchesSaved) {
+                                val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
+                                statusBanner = if (fail.cooldownSeconds > 0) {
+                                    cooldownSec = fail.cooldownSeconds
+                                    BackupStatusBanner(
+                                        BackupStatusType.ERROR,
+                                        "Current key is incorrect. Locked for ${fail.cooldownSeconds}s."
+                                    )
+                                } else {
+                                    BackupStatusBanner(BackupStatusType.ERROR, "Current key is incorrect.")
+                                }
+                                return@launch
+                            }
+                        }
+                        val hash = withContext(Dispatchers.IO) {
+                            repository.resetPasscodeFailures()
+                            repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
+                        }
+                        savedKeyHash = hash
+                        usePersonalKeyMode = true
+                        backupPassphrase = trimmedNew
+                        currentPersonalKeyForRekey = ""
+                        newKey = ""
+                        confirmKey = ""
+                        showPostBackupKeyPrompt = false
+                        statusBanner = BackupStatusBanner(
+                            BackupStatusType.SUCCESS,
+                            if (freshHasSavedKey) {
+                                "Personal Encryption Key updated. Your next backup will lock with this key."
+                            } else {
+                                "Personal Encryption Key saved. Your next backup will lock with this key."
+                            }
+                        )
+                    } catch (err: Throwable) {
+                        statusBanner = BackupStatusBanner(
+                            BackupStatusType.ERROR,
+                            err.message ?: "Unable to update Personal Encryption Key."
+                        )
                     }
                 }
-                val hash = withContext(Dispatchers.IO) {
-                    repository.resetPasscodeFailures()
-                    repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
-                }
-                savedKeyHash = hash
-                usePersonalKeyMode = true
-                backupPassphrase = trimmedNew
-                currentPersonalKeyForRekey = ""
-                newKey = ""
-                confirmKey = ""
-                showPostBackupKeyPrompt = false
-                statusBanner = BackupStatusBanner(
-                    BackupStatusType.SUCCESS,
-                    if (freshHasSavedKey) {
-                        "Personal Encryption Key updated. Your next backup will lock with this key."
-                    } else {
-                        "Personal Encryption Key saved. Your next backup will lock with this key."
-                    }
-                )
+            } finally {
+                isLockingKey = false
             }
         }
     }

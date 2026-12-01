@@ -1117,9 +1117,12 @@ class NativeVaultRepository(context: Context) {
         return raw?.takeIf { it.isNotEmpty() }
     }
 
-  fun setEncryptionKeyPassphrase(mode: VaultMode, passphrase: String): String {
+    fun setEncryptionKeyPassphrase(mode: VaultMode, passphrase: String): String {
         val hash = hashPassphrase(passphrase.trim(), mode)
-        writeEncryptedText(File(vaultDir(mode), FILE_KEY_HASH), hash)
+        val persisted = writeEncryptedText(File(vaultDir(mode), FILE_KEY_HASH), hash)
+        if (!persisted) {
+            throw java.io.IOException("Unable to persist updated encryption key.")
+        }
         return hash
     }
 

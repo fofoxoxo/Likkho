@@ -512,6 +512,7 @@ class StreamCryptoEngine(
     /**
      * Re-wraps the 256-byte LKSTRM03 envelope header to lock an existing App-Managed backup
      * with a Personal Encryption Key (or rotate an existing Personal Key) without rewriting gigabytes of media.
+     * Also upgrades legacy LKSTRM01/LKSTRM02 backups to LKSTRM03 when rotating keys.
      */
     fun applyPersonalKeyToExistingBackup(
         vaultMode: VaultMode,
@@ -527,79 +528,119 @@ class StreamCryptoEngine(
         val fileUri = resolveSafBackupFileUri(resolver, treeUri, vaultMode)
             ?: throw IncompleteBackupException("No backup file found to lock.")
 
-        val oldHeader = ByteArray(HEADER_V3_SIZE)
-        resolver.openInputStream(fileUri)?.use { inp ->
-            val read = readExactUpTo(inp, oldHeader)
-            if (read < HEADER_V3_SIZE || !isV3Magic(oldHeader, read)) {
-                throw IncompleteBackupException(
-                    "This backup uses a legacy format. Tap Backup Now once to upgrade to Hybrid Encryption."
-                )
-            }
+        val probeHeader = ByteArray(HEADER_V3_SIZE)
+        val probeRead = resolver.openInputStream(fileUri)?.use { inp ->
+            readExactUpTo(inp, probeHeader)
         } ?: throw IOException("Unable to open backup file.")
 
-        val (fmkBytes, payloadBaseIv) = unwrapFmkFromV3Header(oldHeader, vaultMode, currentPassphrase)
-        val newHeader = try {
-            buildV3EnvelopeHeader(vaultMode, fmkBytes, payloadBaseIv, cleanNew)
-        } finally {
-            Arrays.fill(fmkBytes, 0.toByte())
+        if (probeRead < 16 || !isChunkedStreamMagic(probeHeader, probeRead)) {
+            throw IncompleteBackupException(
+                "This backup uses a legacy JSON format. Tap Backup Now once to upgrade to Hybrid Encryption."
+            )
         }
 
-        // Fast path: 256-byte in-place header overwrite
-        val wroteInPlace = runCatching {
-            resolver.openFileDescriptor(fileUri, "rw")?.use { pfd ->
-                FileOutputStream(pfd.fileDescriptor).channel.use { ch ->
-                    ch.position(0L)
-                    val bb = ByteBuffer.wrap(newHeader)
-                    while (bb.hasRemaining()) {
-                        ch.write(bb)
-                    }
-                    ch.force(true)
-                }
-                true
-            } ?: false
-        }.getOrDefault(false)
-
-        var finalFileUri = fileUri
-        if (!wroteInPlace) {
-            // Safe fallback for SAF providers without random-access "rw": copy payload bytes untouched
-            val cfg = VaultConfig.forMode(vaultMode)
-            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val backupDirDocId = getOrCreateChildDirectory(resolver, treeUri, rootDocId, cfg.safFolderName)
-            val tmpName = "${cfg.dbFilename}.rekey.tmp"
-            findChildDocumentId(resolver, treeUri, backupDirDocId, tmpName)?.let { oldId ->
-                runCatching {
-                    DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, oldId))
-                }
+        val finalFileUri: Uri = if (isV3Magic(probeHeader, probeRead)) {
+            if (probeRead < HEADER_V3_SIZE) {
+                throw IncompleteBackupException("Backup file header is truncated.")
             }
-            val backupDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, backupDirDocId)
-            val tmpUri = DocumentsContract.createDocument(resolver, backupDirUri, "application/octet-stream", tmpName)
-                ?: throw IOException("Unable to create temporary re-key file.")
-            try {
-                resolver.openInputStream(fileUri)?.use { rawIn ->
-                    val skipBuf = ByteArray(HEADER_V3_SIZE)
-                    val skipped = readExactUpTo(rawIn, skipBuf)
-                    if (skipped < HEADER_V3_SIZE) throw IncompleteBackupException("Truncated backup header.")
-                    val rawOut = resolver.openOutputStream(tmpUri, "wt")
-                        ?: throw IOException("Unable to open temporary output.")
-                    BufferedOutputStream(rawOut, IO_BUFFER_SIZE).use { bout ->
-                        bout.write(newHeader)
-                        val buf = ByteArray(IO_BUFFER_SIZE)
-                        while (true) {
-                            val r = rawIn.read(buf)
-                            if (r == -1) break
-                            bout.write(buf, 0, r)
+            val (fmkBytes, payloadBaseIv) = unwrapFmkFromV3Header(probeHeader, vaultMode, currentPassphrase)
+            val newHeader = try {
+                buildV3EnvelopeHeader(vaultMode, fmkBytes, payloadBaseIv, cleanNew)
+            } finally {
+                Arrays.fill(fmkBytes, 0.toByte())
+            }
+
+            // Fast path: 256-byte in-place header overwrite + strict read-back verification
+            val inPlaceSucceeded = runCatching {
+                val pfd = resolver.openFileDescriptor(fileUri, "rw") ?: return@runCatching false
+                pfd.use { descriptor ->
+                    FileOutputStream(descriptor.fileDescriptor).channel.use { ch ->
+                        ch.position(0L)
+                        val bb = ByteBuffer.wrap(newHeader)
+                        while (bb.hasRemaining()) {
+                            ch.write(bb)
                         }
-                        bout.flush()
+                        runCatching { ch.force(true) }
                     }
-                } ?: throw IOException("Unable to read source backup.")
+                }
+                val verifyBuf = ByteArray(HEADER_V3_SIZE)
+                val verifyRead = resolver.openInputStream(fileUri)?.use { inp ->
+                    readExactUpTo(inp, verifyBuf)
+                } ?: 0
+                if (verifyRead < HEADER_V3_SIZE || !Arrays.equals(verifyBuf, newHeader)) {
+                    return@runCatching false
+                }
+                val (checkFmk, _) = unwrapFmkFromV3Header(verifyBuf, vaultMode, cleanNew)
+                Arrays.fill(checkFmk, 0.toByte())
+                true
+            }.getOrDefault(false)
 
-                runCatching { DocumentsContract.deleteDocument(resolver, fileUri) }
-                finalFileUri = DocumentsContract.renameDocument(resolver, tmpUri, cfg.dbFilename)
-                    ?: throw IOException("Failed to finalize re-keyed backup.")
-            } catch (err: Throwable) {
-                runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
-                throw err
+            if (inPlaceSucceeded) {
+                verifySafBackupUnlocksWithKey(resolver, treeUri, vaultMode, cleanNew)
+            } else {
+                // Safe fallback for SAF providers without reliable random-access "rw":
+                // stream payload untouched into temp doc, then atomically swap using .bak
+                val cfg = VaultConfig.forMode(vaultMode)
+                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val backupDirDocId = getOrCreateChildDirectory(resolver, treeUri, rootDocId, cfg.safFolderName)
+                ensureNomediaInSafFolder(resolver, treeUri, backupDirDocId)
+                val tmpName = "${cfg.dbFilename}.rekey.tmp"
+                findChildDocumentId(resolver, treeUri, backupDirDocId, tmpName)?.let { oldId ->
+                    runCatching {
+                        DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, oldId))
+                    }
+                }
+                val backupDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, backupDirDocId)
+                val tmpUri = DocumentsContract.createDocument(resolver, backupDirUri, "application/octet-stream", tmpName)
+                    ?: throw IOException("Unable to create temporary re-key file.")
+                try {
+                    resolver.openInputStream(fileUri)?.use { rawIn ->
+                        val skipBuf = ByteArray(HEADER_V3_SIZE)
+                        val skipped = readExactUpTo(rawIn, skipBuf)
+                        if (skipped < HEADER_V3_SIZE) throw IncompleteBackupException("Truncated backup header.")
+                        val rawOut = resolver.openOutputStream(tmpUri, "wt")
+                            ?: throw IOException("Unable to open temporary output.")
+                        BufferedOutputStream(rawOut, IO_BUFFER_SIZE).use { bout ->
+                            bout.write(newHeader)
+                            val buf = ByteArray(IO_BUFFER_SIZE)
+                            while (true) {
+                                val r = rawIn.read(buf)
+                                if (r == -1) break
+                                bout.write(buf, 0, r)
+                            }
+                            bout.flush()
+                        }
+                    } ?: throw IOException("Unable to read source backup.")
+
+                    swapRekeyedTempIntoSaf(
+                        resolver = resolver,
+                        treeUri = treeUri,
+                        backupDirDocId = backupDirDocId,
+                        sourceFileUri = fileUri,
+                        tmpUri = tmpUri,
+                        targetFilename = cfg.dbFilename
+                    )
+                    verifySafBackupUnlocksWithKey(resolver, treeUri, vaultMode, cleanNew)
+                } catch (err: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
+                    throw err
+                }
             }
+        } else {
+            // Upgrade legacy LKSTRM01 / LKSTRM02 stream directly to LKSTRM03 with the new Personal Key
+            val cleanOld = currentPassphrase.trim()
+            if (cleanOld.isEmpty()) {
+                throw InvalidEncryptionKeyException("Current Encryption Key required to update this backup.")
+            }
+            upgradeLegacyStreamPassphraseToV3(
+                resolver = resolver,
+                treeUri = treeUri,
+                sourceFileUri = fileUri,
+                vaultMode = vaultMode,
+                currentPassphrase = cleanOld,
+                newPassphrase = cleanNew
+            )
+            verifySafBackupUnlocksWithKey(resolver, treeUri, vaultMode, cleanNew)
         }
 
         val keyHash = repository.setEncryptionKeyPassphrase(vaultMode, cleanNew)
@@ -614,6 +655,221 @@ class StreamCryptoEngine(
         )
         repository.saveBackupMetadata(vaultMode, updatedMeta)
         return updatedMeta
+    }
+
+    private fun swapRekeyedTempIntoSaf(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        backupDirDocId: String,
+        sourceFileUri: Uri,
+        tmpUri: Uri,
+        targetFilename: String
+    ): Uri {
+        val bakFilename = "$targetFilename.bak"
+        findChildDocumentId(resolver, treeUri, backupDirDocId, bakFilename)?.let { oldBakId ->
+            runCatching {
+                DocumentsContract.deleteDocument(
+                    resolver,
+                    DocumentsContract.buildDocumentUriUsingTree(treeUri, oldBakId)
+                )
+            }
+        }
+
+        val existingInDirId = findChildDocumentId(resolver, treeUri, backupDirDocId, targetFilename)
+        val existingInDirUri = existingInDirId?.let {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, it)
+        }
+        var bakUri: Uri? = null
+        try {
+            if (existingInDirUri != null) {
+                bakUri = DocumentsContract.renameDocument(resolver, existingInDirUri, bakFilename)
+                if (bakUri == null) {
+                    val deleted = runCatching { DocumentsContract.deleteDocument(resolver, existingInDirUri) }
+                        .getOrDefault(false)
+                    if (!deleted) {
+                        throw IOException("Unable to replace existing backup file in SAF folder.")
+                    }
+                }
+            }
+
+            if (sourceFileUri != existingInDirUri) {
+                val deletedSource = runCatching { DocumentsContract.deleteDocument(resolver, sourceFileUri) }
+                    .getOrDefault(false)
+                if (!deletedSource) {
+                    throw IOException("Unable to remove previous backup file in SAF folder.")
+                }
+            }
+
+            val finalUri = DocumentsContract.renameDocument(resolver, tmpUri, targetFilename)
+                ?: throw IOException("Failed to finalize re-keyed backup.")
+            val actualName = queryDisplayName(resolver, finalUri)
+            if (actualName != null && actualName != targetFilename) {
+                runCatching { DocumentsContract.deleteDocument(resolver, finalUri) }
+                throw IOException("Existing backup file blocked key update rename ($actualName).")
+            }
+
+            if (bakUri != null) {
+                runCatching { DocumentsContract.deleteDocument(resolver, bakUri!!) }
+            }
+            return finalUri
+        } catch (err: Throwable) {
+            if (bakUri != null) {
+                runCatching { DocumentsContract.renameDocument(resolver, bakUri!!, targetFilename) }
+            }
+            throw err
+        }
+    }
+
+    private fun verifySafBackupUnlocksWithKey(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        vaultMode: VaultMode,
+        passphrase: String
+    ): Uri {
+        val verifiedUri = resolveSafBackupFileUri(resolver, treeUri, vaultMode)
+            ?: throw IOException("Backup file could not be located after key update.")
+        val verifyHeader = ByteArray(HEADER_V3_SIZE)
+        resolver.openInputStream(verifiedUri)?.use { inp ->
+            val read = readExactUpTo(inp, verifyHeader)
+            if (read < HEADER_V3_SIZE || !isV3Magic(verifyHeader, read)) {
+                throw IOException("Backup header verification failed after key update.")
+            }
+        } ?: throw IOException("Unable to verify updated backup file.")
+        val (checkFmk, _) = unwrapFmkFromV3Header(verifyHeader, vaultMode, passphrase)
+        Arrays.fill(checkFmk, 0.toByte())
+        return verifiedUri
+    }
+
+    private fun upgradeLegacyStreamPassphraseToV3(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        sourceFileUri: Uri,
+        vaultMode: VaultMode,
+        currentPassphrase: String,
+        newPassphrase: String
+    ) {
+        val cfg = VaultConfig.forMode(vaultMode)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val backupDirDocId = getOrCreateChildDirectory(resolver, treeUri, rootDocId, cfg.safFolderName)
+        ensureNomediaInSafFolder(resolver, treeUri, backupDirDocId)
+        val tmpName = "${cfg.dbFilename}.rekey.tmp"
+        findChildDocumentId(resolver, treeUri, backupDirDocId, tmpName)?.let { oldId ->
+            runCatching {
+                DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, oldId))
+            }
+        }
+        val backupDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, backupDirDocId)
+        val tmpUri = DocumentsContract.createDocument(resolver, backupDirUri, "application/octet-stream", tmpName)
+            ?: throw IOException("Unable to create temporary re-key file.")
+
+        val newFmkBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
+        val newPayloadBaseIv = ByteArray(12).also { secureRandom.nextBytes(it) }
+        val newAesKey = SecretKeySpec(newFmkBytes, "AES")
+
+        try {
+            val rawIn = resolver.openInputStream(sourceFileUri)
+                ?: throw IOException("Unable to read source backup.")
+            rawIn.use { stream ->
+                val dataIn = DataInputStream(BufferedInputStream(stream, IO_BUFFER_SIZE))
+                val first42 = ByteArray(42)
+                try {
+                    dataIn.readFully(first42)
+                } catch (_: EOFException) {
+                    throw IncompleteBackupException("Backup header is truncated.")
+                }
+                val version = ((first42[8].toInt() and 0xFF) shl 8) or (first42[9].toInt() and 0xFF)
+                val isV1 = version == 1 || first42[7] == 0x31.toByte()
+                val salt = first42.copyOfRange(10, 26)
+                val iterationsRaw = ByteBuffer.wrap(first42, 26, 4).order(ByteOrder.BIG_ENDIAN).int
+                val iterations = if (iterationsRaw > 0) iterationsRaw else 100_000
+                val digestName = if (isV1) {
+                    "SHA-256"
+                } else {
+                    dataIn.readFully(ByteArray(2))
+                    if ((first42[30].toInt() and 0xFF) == 2) "SHA-512" else "SHA-256"
+                }
+                val oldAesKey = deriveStreamAesKey(
+                    passphrase = currentPassphrase,
+                    salt = salt,
+                    vaultMode = vaultMode,
+                    customIterations = iterations,
+                    customDigestName = digestName
+                )
+
+                val newHeader = buildV3EnvelopeHeader(vaultMode, newFmkBytes, newPayloadBaseIv, newPassphrase)
+                val rawOut = resolver.openOutputStream(tmpUri, "wt")
+                    ?: throw IOException("Unable to open temporary output.")
+                var chunkCounter = 0
+                var eofSeen = false
+
+                BufferedOutputStream(rawOut, IO_BUFFER_SIZE).use { bout ->
+                    bout.write(newHeader)
+                    while (true) {
+                        val firstByte = dataIn.read()
+                        if (firstByte == -1) break
+                        val recordType = firstByte.toByte()
+
+                        val idLen = dataIn.readUnsignedShort()
+                        if (idLen > MAX_HEADER_STR_BYTES) {
+                            throw IncompleteBackupException("Backup frame header corrupted.")
+                        }
+                        val idBytes = ByteArray(idLen).also { dataIn.readFully(it) }
+                        val id = String(idBytes, StandardCharsets.UTF_8)
+                        val chunkIndex = dataIn.readInt()
+                        val totalChunks = dataIn.readInt()
+                        val mimeLen = dataIn.readUnsignedShort()
+                        if (mimeLen > MAX_HEADER_STR_BYTES) {
+                            throw IncompleteBackupException("Backup frame header corrupted.")
+                        }
+                        val mimeBytes = ByteArray(mimeLen).also { dataIn.readFully(it) }
+                        val mimeType = String(mimeBytes, StandardCharsets.UTF_8)
+                        val chunkIv = ByteArray(12).also { dataIn.readFully(it) }
+                        val cipherLen = dataIn.readInt()
+                        if (cipherLen < 16 || cipherLen > MAX_FRAME_CIPHER_BYTES) {
+                            throw IncompleteBackupException("Backup frame corrupted.")
+                        }
+                        val cipherBytes = ByteArray(cipherLen).also { dataIn.readFully(it) }
+                        val aad = buildChunkAad(recordType, chunkIndex, totalChunks, idBytes)
+                        val plainFrame = decryptGcmFrameData(oldAesKey, chunkIv, aad, cipherBytes)
+
+                        val newIv = deriveChunkIv(newPayloadBaseIv, chunkCounter++)
+                        val reEncrypted = encryptGcmFrameData(newAesKey, newIv, aad, plainFrame)
+                        writeRecordFrame(
+                            out = bout,
+                            recordType = recordType,
+                            id = id,
+                            chunkIndex = chunkIndex,
+                            totalChunks = totalChunks,
+                            mimeType = mimeType,
+                            iv = newIv,
+                            cipherData = reEncrypted
+                        )
+                        if (recordType == RECORD_TYPE_EOF) {
+                            eofSeen = true
+                            break
+                        }
+                    }
+                    if (!eofSeen) {
+                        throw IncompleteBackupException("Backup file is truncated: missing EOF marker.")
+                    }
+                    bout.flush()
+                }
+            }
+
+            swapRekeyedTempIntoSaf(
+                resolver = resolver,
+                treeUri = treeUri,
+                backupDirDocId = backupDirDocId,
+                sourceFileUri = sourceFileUri,
+                tmpUri = tmpUri,
+                targetFilename = cfg.dbFilename
+            )
+        } catch (err: Throwable) {
+            runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
+            throw err
+        } finally {
+            Arrays.fill(newFmkBytes, 0.toByte())
+        }
     }
 
     /**
