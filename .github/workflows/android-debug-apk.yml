@@ -50,7 +50,7 @@ jobs:
 
       - name: Initialize Capacitor Android Project
         run: |
-          npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android @capacitor/status-bar @capacitor/local-notifications @capacitor/filesystem
+          npm install --legacy-peer-deps @capacitor/core@7.6.11 @capacitor/cli@7.6.11 @capacitor/android@7.6.11 @capacitor/status-bar@7.0.6 @capacitor/local-notifications@7.0.7 @capacitor/filesystem@7.1.9
           if [ ! -f capacitor.config.json ]; then
             npx cap init "Likkho" "com.likkho.diary" --web-dir dist
           fi
@@ -90,10 +90,16 @@ jobs:
             fi
           fi
 
-          # Set compileSdkVersion = 35 (required by androidx.core:core-ktx:1.15.0) while keeping targetSdkVersion = 34 and minSdkVersion untouched
+          # Set compileSdkVersion = 35 (required by androidx.core:core-ktx:1.15.0) while keeping targetSdkVersion = 34 and minSdkVersion untouched, and align kotlin_version = 2.0.21
           if [ -f android/variables.gradle ]; then
             sed -i 's/compileSdkVersion = [0-9][0-9]*/compileSdkVersion = 35/g' android/variables.gradle || true
             sed -i 's/targetSdkVersion = [0-9][0-9]*/targetSdkVersion = 34/g' android/variables.gradle || true
+            if ! grep -q "kotlin_version" android/variables.gradle; then
+              sed -i 's/^ext {/ext {\n    kotlin_version = '\''2.0.21'\''/' android/variables.gradle || true
+            fi
+          fi
+          if [ -f android/gradle.properties ] && ! grep -q "kotlin_version=" android/gradle.properties; then
+            echo "kotlin_version=2.0.21" >> android/gradle.properties
           fi
           # Copy Kotlin DSL app/build.gradle.kts (release signingConfig + Kotlin/Compose dependencies) into android/app/build.gradle.kts
           cp app/build.gradle.kts android/app/build.gradle.kts
@@ -105,6 +111,12 @@ jobs:
             const p = "android/build.gradle";
             if (fs.existsSync(p)) {
               let text = fs.readFileSync(p, "utf8");
+              if (!text.includes("kotlin_version")) {
+                text = text.replace(
+                  /buildscript\s*\{/,
+                  'buildscript {\n    ext {\n        kotlin_version = "2.0.21"\n    }'
+                );
+              }
               if (!text.includes("kotlin-gradle-plugin")) {
                 const ktLines =
                   '        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21"\n' +
@@ -115,9 +127,21 @@ jobs:
                 } else if (text.includes("dependencies {")) {
                   text = text.replace("dependencies {", "dependencies {\n" + ktLines);
                 }
-                fs.writeFileSync(p, text, "utf8");
-                console.log("Patched android/build.gradle with Kotlin 2.0.21 + Compose plugins");
               }
+              if (!text.includes("capacitor-filesystem") && text.includes("allprojects {")) {
+                text +=
+                  '\nsubprojects {\n' +
+                  '    if (name == "capacitor-filesystem") {\n' +
+                  '        pluginManager.withPlugin("com.android.library") {\n' +
+                  '            if (extensions.findByName("kotlin") == null) {\n' +
+                  '                apply plugin: "org.jetbrains.kotlin.android"\n' +
+                  '            }\n' +
+                  '        }\n' +
+                  '    }\n' +
+                  '}\n';
+              }
+              fs.writeFileSync(p, text, "utf8");
+              console.log("Patched android/build.gradle with Kotlin 2.0.21 + Compose plugins");
             }
           JSEOF
 
