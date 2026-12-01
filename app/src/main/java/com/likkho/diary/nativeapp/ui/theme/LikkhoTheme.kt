@@ -737,13 +737,13 @@ enum class AppDateTimeFont(
     companion object {
         fun fromStorageKey(key: String?): AppDateTimeFont {
             val clean = key?.trim().orEmpty()
-            return entries.firstOrNull { it.storageKey == clean } ?: MONO_DEFAULT
+            return entries.firstOrNull { it.storageKey == clean } ?: SPACE_MONO
         }
     }
 }
 
-val LocalLikkhoDateTimeFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
-val LocalLikkhoDateTimeFontMode = staticCompositionLocalOf { AppDateTimeFont.MONO_DEFAULT }
+val LocalLikkhoDateTimeFont = staticCompositionLocalOf<FontFamily> { SpaceMonoFontFamily }
+val LocalLikkhoDateTimeFontMode = staticCompositionLocalOf { AppDateTimeFont.SPACE_MONO }
 
 object LikkhoFontFamilies {
     val Serif: FontFamily = CormorantGaramondFontFamily
@@ -857,7 +857,7 @@ object LikkhoTheme {
 @Composable
 fun LikkhoTheme(
     themeMode: AppThemeMode = AppThemeMode.LIGHT,
-    dateTimeFont: AppDateTimeFont = AppDateTimeFont.MONO_DEFAULT,
+    dateTimeFont: AppDateTimeFont = AppDateTimeFont.SPACE_MONO,
     darkTheme: Boolean = false,
     currentHourOfDay: Int? = null,
     content: @Composable () -> Unit

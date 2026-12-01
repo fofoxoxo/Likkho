@@ -152,6 +152,7 @@ fun EverydayShellScreen(
     var todosSearchQuery by rememberSaveable { mutableStateOf("") }
 
     var isCreatingNote by remember { mutableStateOf(false) }
+    var readingNote by remember { mutableStateOf<QuickNote?>(null) }
     var editingNote by remember { mutableStateOf<QuickNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
     var noteFeedbackBanner by remember { mutableStateOf<String?>(null) }
@@ -222,13 +223,14 @@ fun EverydayShellScreen(
     }
 
     BackHandler(
-        enabled = pendingDeleteNote != null || isCreatingNote || editingNote != null || showTodosSheet || isSearchOpen
+        enabled = pendingDeleteNote != null || isCreatingNote || editingNote != null || readingNote != null || showTodosSheet || isSearchOpen
     ) {
         when {
             pendingDeleteNote != null -> pendingDeleteNote = null
-            isCreatingNote || editingNote != null -> {
+            isCreatingNote || editingNote != null || readingNote != null -> {
                 isCreatingNote = false
                 editingNote = null
+                readingNote = null
             }
             showTodosSheet -> {
                 if (isTodosSearchOpen) {
@@ -335,6 +337,7 @@ fun EverydayShellScreen(
                         datePattern = datePattern,
                         timePattern = timePattern,
                         onRequestCreateNote = { isCreatingNote = true },
+                        onRequestReadNote = { note -> readingNote = note },
                         onRequestEditNote = { note -> editingNote = note },
                         onRequestDeleteNote = { note -> pendingDeleteNote = note },
                         externalFeedbackBanner = noteFeedbackBanner,
@@ -350,12 +353,16 @@ fun EverydayShellScreen(
             onDismiss = onDismissStatusBanner
         )
 
-        if (isCreatingNote || editingNote != null) {
+        if (isCreatingNote || editingNote != null || readingNote != null) {
             QuickNoteModal(
-                initialNote = editingNote,
+                initialNote = editingNote ?: readingNote,
+                initialReadOnly = readingNote != null && editingNote == null && !isCreatingNote,
+                datePattern = datePattern,
+                timePattern = timePattern,
                 onDismiss = {
                     isCreatingNote = false
                     editingNote = null
+                    readingNote = null
                 },
                 onSave = { saved ->
                     val cleanSaved = saved.copy(
@@ -376,6 +383,7 @@ fun EverydayShellScreen(
                     )
                     isCreatingNote = false
                     editingNote = null
+                    readingNote = null
                 }
             )
         }

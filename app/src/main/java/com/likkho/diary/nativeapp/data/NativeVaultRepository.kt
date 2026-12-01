@@ -1436,8 +1436,7 @@ class NativeVaultRepository(context: Context) {
             .apply()
     }
 
-    fun getDateTimeFont(): AppDateTimeFont =
-        AppDateTimeFont.fromStorageKey(safPrefs.getString(KEY_DATE_TIME_FONT, null))
+    fun getDateTimeFont(): AppDateTimeFont = AppDateTimeFont.SPACE_MONO
 
     fun setDateTimeFont(font: AppDateTimeFont) {
         safPrefs.edit().putString(KEY_DATE_TIME_FONT, font.storageKey).apply()

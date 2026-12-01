@@ -112,7 +112,6 @@ import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
-import com.likkho.diary.nativeapp.ui.theme.AppDateTimeFont
 import com.likkho.diary.nativeapp.ui.theme.AppThemeCategory
 import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
@@ -154,8 +153,8 @@ private data class GithubUpdateCheckResult(
 
 private const val APP_CURRENT_VERSION = "4.0.0"
 private const val DEFAULT_GITHUB_REPO = "fofoxoxo/Likkho"
-private const val AUTHOR_NAME = "Sayan Saha"
-private const val AUTHOR_EMAIL = "sayan996969saha@gmail.com"
+private const val AUTHOR_NAME = "Abhishek Giri"
+private const val AUTHOR_EMAIL = "abhishekgiri.dev@gmail.com"
 private const val GITHUB_REPO_URL = "https://github.com/fofoxoxo/Likkho"
 private val TODO_RETENTION_OPTIONS = listOf(1, 3, 7, 14, 30, 0)
 private val HOMEPAGE_DATE_FORMAT_OPTIONS = listOf(
@@ -190,7 +189,6 @@ private fun formatTodoRetentionBadge(days: Int): String = when (days) {
 fun SettingsScreen(
     vaultMode: VaultMode,
     themeMode: AppThemeMode = AppThemeMode.LIGHT,
-    dateTimeFont: AppDateTimeFont = AppDateTimeFont.MONO_DEFAULT,
     logs: List<DiaryLog>,
     legacyPrimaryLogsCount: Int = 0,
     documents: List<PersonalDocument> = emptyList(),
@@ -200,7 +198,6 @@ fun SettingsScreen(
     mediaEngine: NativeMediaEngine,
     exportEngine: NativeExportEngine,
     onSelectThemeMode: (AppThemeMode) -> Unit,
-    onSelectDateTimeFont: (AppDateTimeFont) -> Unit = {},
     onBundleRestored: (VaultBackupBundle) -> Unit,
     onRestoreSingleDiary: (DiaryLog) -> Unit,
     onLegacyPrimaryLogsMigrated: (List<DiaryLog>) -> Unit = {},
@@ -242,7 +239,6 @@ fun SettingsScreen(
     var showDaysCounterDialog by remember { mutableStateOf(false) }
     var showCustomDaysDialog by remember { mutableStateOf(false) }
     var showTodoRetentionDialog by remember { mutableStateOf(false) }
-    var showDateTimeFontDialog by remember { mutableStateOf(false) }
 
     // Passcode setup dialog state (supports both Everyday vault PIN and Secret Writing PIN / 10s-hold covert gesture)
     var showPasscodeDialog by remember { mutableStateOf(false) }
@@ -480,7 +476,6 @@ fun SettingsScreen(
             showDaysCounterDialog -> showDaysCounterDialog = false
             showDateFormatDialog -> showDateFormatDialog = false
             showTimeFormatDialog -> showTimeFormatDialog = false
-            showDateTimeFontDialog -> showDateTimeFontDialog = false
             showTodoRetentionDialog -> if (!isUpdatingRetention) showTodoRetentionDialog = false
             showLegacyMigrateDialog -> if (!isMigratingLegacy) showLegacyMigrateDialog = false
             updateModalResult != null -> updateModalResult = null
@@ -609,7 +604,6 @@ fun SettingsScreen(
                         icon = Icons.Outlined.EventNote,
                         title = "Show Days Counter",
                         subtitle = daysCounterSummary,
-                        subtitleFontFamily = activeDateTimeFont,
                         onClick = { showDaysCounterDialog = true }
                     )
                 }
@@ -657,60 +651,6 @@ fun SettingsScreen(
                         Box(modifier = Modifier.size(10.dp).background(colors.bg).border(0.5.dp, colors.hairline))
                         Box(modifier = Modifier.size(10.dp).background(colors.surface).border(0.5.dp, colors.hairline))
                         Box(modifier = Modifier.size(10.dp).background(colors.accent))
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = colors.muted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showDateTimeFontDialog = true }
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Schedule,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Time, Date & Day Font",
-                            fontFamily = LikkhoFontFamilies.Serif,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            color = colors.text
-                        )
-                        Text(
-                            text = "${dateTimeFont.displayName} · 12:45 · DAY 1",
-                            fontFamily = dateTimeFont.resolveFontFamily(),
-                            fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 10.sp else 12.sp,
-                            color = colors.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .background(colors.bg)
-                            .border(1.dp, colors.border)
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = "30 Nov",
-                            fontFamily = dateTimeFont.resolveFontFamily(),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 9.sp else 11.sp,
-                            color = colors.accent,
-                            maxLines = 1
-                        )
                     }
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
@@ -1147,13 +1087,13 @@ fun SettingsScreen(
                             text = sample,
                             fontFamily = activeDateTimeFont,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 11.sp else 13.sp,
+                            fontSize = 13.sp,
                             color = if (selected) colors.accent else colors.text
                         )
                         Text(
                             text = pattern,
                             fontFamily = activeDateTimeFont,
-                            fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 8.sp else 10.sp,
+                            fontSize = 10.sp,
                             color = colors.muted
                         )
                     }
@@ -1213,7 +1153,7 @@ fun SettingsScreen(
                         text = label,
                         fontFamily = activeDateTimeFont,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 11.sp else 13.sp,
+                        fontSize = 13.sp,
                         color = if (selected) colors.accent else colors.text
                     )
                     if (selected) {
@@ -1363,7 +1303,7 @@ fun SettingsScreen(
                             text = dialogStartFormatted,
                             fontFamily = LikkhoTheme.dateTimeFont,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 10.sp else 12.sp,
+                            fontSize = 12.sp,
                             color = colors.text
                         )
                     }
@@ -1604,277 +1544,6 @@ fun SettingsScreen(
             },
             onDismiss = { showCustomDaysDialog = false }
         )
-    }
-
-    // ==================== Time, Date & Day Font Pop-up ====================
-    if (showDateTimeFontDialog) {
-        val uniqueTemplates = remember { AppDateTimeFont.entries.filter { it.isUniqueTemplate } }
-        val previewTimeSample = remember(timeFormatPattern) {
-            runCatching {
-                SimpleDateFormat(timeFormatPattern, Locale.ENGLISH).format(Date())
-            }.getOrElse { "05:52:07 PM" }
-        }
-        val previewDateSample = remember(dateFormatPattern) {
-            runCatching {
-                SimpleDateFormat(dateFormatPattern, Locale.ENGLISH).format(Date())
-            }.getOrElse { "30 Nov 2026" }
-        }
-        LikkhoHairlineDialog(
-            onDismissRequest = { showDateTimeFontDialog = false },
-            title = "Time, Date & Day Font",
-            subtitle = "UNIQUE TEMPLATES & POPULAR FONTS",
-            leadingIcon = Icons.Outlined.Schedule,
-            maxWidth = 430.dp,
-            maxHeight = 640.dp,
-            footer = {
-                LikkhoDialogOutlineButton(
-                    text = "Reset Default",
-                    onClick = {
-                        repository.setDateTimeFont(AppDateTimeFont.MONO_DEFAULT)
-                        onSelectDateTimeFont(AppDateTimeFont.MONO_DEFAULT)
-                        onHomepageClockSettingsChanged()
-                    }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                LikkhoDialogPrimaryButton(
-                    text = "Done",
-                    onClick = { showDateTimeFontDialog = false }
-                )
-            }
-        ) {
-            // Live Preview Card
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface)
-                    .border(1.dp, colors.border)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "LIVE PREVIEW",
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.sp,
-                        letterSpacing = 0.7.sp,
-                        color = colors.accent
-                    )
-                    Text(
-                        text = dateTimeFont.badge,
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 9.sp,
-                        color = colors.muted
-                    )
-                }
-                Text(
-                    text = previewTimeSample,
-                    fontFamily = dateTimeFont.resolveFontFamily(),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 15.sp else 20.sp,
-                    color = colors.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = previewDateSample,
-                        fontFamily = dateTimeFont.resolveFontFamily(),
-                        fontWeight = FontWeight.Medium,
-                        fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 9.sp else 12.sp,
-                        color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .background(colors.bg)
-                            .border(1.dp, colors.accent.copy(alpha = 0.65f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "DAY 1",
-                            fontFamily = dateTimeFont.resolveFontFamily(),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = if (dateTimeFont == AppDateTimeFont.SIXTYFOUR) 8.sp else 10.sp,
-                            color = colors.accent
-                        )
-                    }
-                }
-            }
-
-            // Unique Font Template Chips (including Sixtyfour)
-            Text(
-                text = "UNIQUE FONT TEMPLATES",
-                fontFamily = LikkhoFontFamilies.Mono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.sp,
-                letterSpacing = 0.7.sp,
-                color = colors.muted
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                uniqueTemplates.forEach { option ->
-                    val selected = dateTimeFont == option
-                    val optionFamily = remember(option) { option.resolveFontFamily() }
-                    Column(
-                        modifier = Modifier
-                            .width(126.dp)
-                            .background(
-                                if (selected) colors.accent.copy(alpha = 0.14f)
-                                else colors.surface
-                            )
-                            .border(
-                                if (selected) 1.5.dp else 1.dp,
-                                if (selected) colors.accent else colors.border
-                            )
-                            .clickable {
-                                repository.setDateTimeFont(option)
-                                onSelectDateTimeFont(option)
-                                onHomepageClockSettingsChanged()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (option == AppDateTimeFont.SIXTYFOUR) "SUGGESTED" else option.badge.substringAfter("· ").trim(),
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 8.sp,
-                                color = colors.accent,
-                                maxLines = 1
-                            )
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = "Selected",
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "12:45",
-                            fontFamily = optionFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = if (option == AppDateTimeFont.SIXTYFOUR) 11.sp else 15.sp,
-                            color = colors.text,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = option.displayName,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp,
-                            color = if (selected) colors.accent else colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // All Fonts List (Monospace Default, Unique & Popular Fonts)
-            Text(
-                text = "ALL POPULAR & MONOSPACE FONTS",
-                fontFamily = LikkhoFontFamilies.Mono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.sp,
-                letterSpacing = 0.7.sp,
-                color = colors.muted
-            )
-            AppDateTimeFont.entries.forEach { option ->
-                val selected = dateTimeFont == option
-                val optionFamily = remember(option) { option.resolveFontFamily() }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (selected) colors.accent.copy(alpha = 0.12f)
-                            else colors.surface
-                        )
-                        .border(
-                            1.dp,
-                            if (selected) colors.accent else colors.border
-                        )
-                        .clickable {
-                            repository.setDateTimeFont(option)
-                            onSelectDateTimeFont(option)
-                            onHomepageClockSettingsChanged()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = option.displayName,
-                                fontFamily = LikkhoFontFamilies.Sans,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                color = if (selected) colors.accent else colors.text
-                            )
-                            Text(
-                                text = option.badge,
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 8.sp,
-                                color = colors.muted,
-                                modifier = Modifier
-                                    .background(colors.bg)
-                                    .border(1.dp, colors.hairline)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                        Text(
-                            text = "12:45:09 · 30 Nov · DAY 1",
-                            fontFamily = optionFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = if (option == AppDateTimeFont.SIXTYFOUR) 9.sp else 12.sp,
-                            color = colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (selected) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = "Selected",
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
     }
 
     // ==================== App Update Dialog ====================

@@ -1,9 +1,12 @@
 package com.likkho.diary.nativeapp.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,17 +19,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -85,6 +89,7 @@ fun NotesTabScreen(
     datePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_DATE_FORMAT,
     timePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_TIME_FORMAT,
     onRequestCreateNote: (() -> Unit)? = null,
+    onRequestReadNote: ((QuickNote) -> Unit)? = null,
     onRequestEditNote: ((QuickNote) -> Unit)? = null,
     onRequestDeleteNote: ((QuickNote) -> Unit)? = null,
     externalFeedbackBanner: String? = null,
@@ -96,12 +101,17 @@ fun NotesTabScreen(
     val scope = rememberCoroutineScope()
 
     var isCreatingNote by remember { mutableStateOf(false) }
+    var readingNote by remember { mutableStateOf<QuickNote?>(null) }
     var editingNote by remember { mutableStateOf<QuickNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
     fun triggerCreateNote() {
         if (onRequestCreateNote != null) onRequestCreateNote() else isCreatingNote = true
+    }
+
+    fun triggerReadNote(note: QuickNote) {
+        if (onRequestReadNote != null) onRequestReadNote(note) else readingNote = note
     }
 
     fun triggerEditNote(note: QuickNote) {
@@ -113,13 +123,14 @@ fun NotesTabScreen(
     }
 
     BackHandler(
-        enabled = isCreatingNote || editingNote != null || pendingDeleteNote != null
+        enabled = isCreatingNote || editingNote != null || readingNote != null || pendingDeleteNote != null
     ) {
         when {
             pendingDeleteNote != null -> pendingDeleteNote = null
-            isCreatingNote || editingNote != null -> {
+            isCreatingNote || editingNote != null || readingNote != null -> {
                 isCreatingNote = false
                 editingNote = null
+                readingNote = null
             }
         }
     }
@@ -203,6 +214,7 @@ fun NotesTabScreen(
                             note = note,
                             datePattern = datePattern,
                             timePattern = timePattern,
+                            onRead = { triggerReadNote(note) },
                             onEdit = { triggerEditNote(note) },
                             onDelete = { triggerDeleteNote(note) }
                         )
@@ -247,12 +259,16 @@ fun NotesTabScreen(
         )
     }
 
-    if (isCreatingNote || editingNote != null) {
+    if (isCreatingNote || editingNote != null || readingNote != null) {
         QuickNoteModal(
-            initialNote = editingNote,
+            initialNote = editingNote ?: readingNote,
+            initialReadOnly = readingNote != null && editingNote == null && !isCreatingNote,
+            datePattern = datePattern,
+            timePattern = timePattern,
             onDismiss = {
                 isCreatingNote = false
                 editingNote = null
+                readingNote = null
             },
             onSave = { saved ->
                 val cleanSaved = saved.copy(
@@ -273,6 +289,7 @@ fun NotesTabScreen(
                 )
                 isCreatingNote = false
                 editingNote = null
+                readingNote = null
             }
         )
     }
@@ -321,15 +338,20 @@ fun NotesTabScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EverydayNoteCard(
     note: QuickNote,
     datePattern: String,
     timePattern: String,
+    onRead: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = LikkhoTheme.colors
+    val haptic = LocalHapticFeedback.current
+    var showActionsMenu by remember(note.id) { mutableStateOf(false) }
+
     val stampMs = note.updatedAt.takeIf { it > 0L } ?: note.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
     val formattedStamp = remember(stampMs, datePattern, timePattern) {
         runCatching {
@@ -347,107 +369,126 @@ private fun EverydayNoteCard(
             .ifBlank { "Empty note" }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.bg)
-            .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-            .clickable { onEdit() }
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.bg)
+                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                .combinedClickable(
+                    onClick = onRead,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showActionsMenu = true
+                    }
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Schedule,
-                    contentDescription = null,
-                    tint = colors.accent,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = formattedStamp,
-                    style = TextStyle(
-                        fontFamily = LikkhoTheme.dateTimeFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = colors.muted,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .background(colors.surface)
-                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                        .clickable { onEdit() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "Edit note",
-                        tint = colors.accent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .background(colors.surface)
-                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                        .clickable { onDelete() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Delete note",
-                        tint = colors.crimson,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-        if (!customHeading.isNullOrBlank()) {
             Text(
-                text = customHeading,
-                fontFamily = LikkhoFontFamilies.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                color = colors.text
+                text = formattedStamp,
+                style = TextStyle(
+                    fontFamily = LikkhoTheme.dateTimeFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = colors.muted,
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+
+            if (!customHeading.isNullOrBlank()) {
+                Text(
+                    text = customHeading,
+                    fontFamily = LikkhoFontFamilies.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = colors.text
+                )
+            }
+
+            Text(
+                text = bodyText,
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = colors.text,
+                maxLines = 8,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                    .padding(10.dp)
             )
         }
 
-        Text(
-            text = bodyText,
-            fontFamily = LikkhoFontFamilies.Sans,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            color = colors.text,
-            maxLines = 8,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-                .padding(10.dp)
-        )
+        DropdownMenu(
+            expanded = showActionsMenu,
+            onDismissRequest = { showActionsMenu = false },
+            shape = RectangleShape,
+            containerColor = colors.bg,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(LikkhoHairlineBorder, colors.border),
+            modifier = Modifier.widthIn(min = 156.dp)
+        ) {
+            DropdownMenuItem(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.height(40.dp),
+                text = {
+                    Text(
+                        text = "Edit",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.text
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                onClick = {
+                    showActionsMenu = false
+                    onEdit()
+                }
+            )
+            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+            DropdownMenuItem(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.height(40.dp),
+                text = {
+                    Text(
+                        text = "Delete",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.crimson
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        tint = colors.crimson,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                onClick = {
+                    showActionsMenu = false
+                    onDelete()
+                }
+            )
+        }
     }
 }
 

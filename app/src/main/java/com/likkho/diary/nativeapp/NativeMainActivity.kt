@@ -120,7 +120,7 @@ class NativeMainActivity : FragmentActivity() {
     // Core UI State (Compose-observed)
     private var isHydratingVault by mutableStateOf(false)
     private var appThemeMode by mutableStateOf(AppThemeMode.LIGHT)
-    private var appDateTimeFont by mutableStateOf(AppDateTimeFont.MONO_DEFAULT)
+    private var appDateTimeFont by mutableStateOf(AppDateTimeFont.SPACE_MONO)
     private var currentHourOfDay by mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
     private var isLocked by mutableStateOf(true)
     private var currentVaultMode by mutableStateOf(VaultMode.PRIMARY)
@@ -398,7 +398,6 @@ class NativeMainActivity : FragmentActivity() {
                                     SettingsScreen(
                                         vaultMode = currentVaultMode,
                                         themeMode = appThemeMode,
-                                        dateTimeFont = appDateTimeFont,
                                         logs = logs,
                                         legacyPrimaryLogsCount = if (currentVaultMode == VaultMode.DECOY) legacyPrimaryLogsCount else 0,
                                         documents = documents,
@@ -411,10 +410,6 @@ class NativeMainActivity : FragmentActivity() {
                                             appThemeMode = selectedMode
                                             repository.setThemeMode(selectedMode)
                                             applySystemBars(selectedMode)
-                                        },
-                                        onSelectDateTimeFont = { selectedFont ->
-                                            appDateTimeFont = selectedFont
-                                            repository.setDateTimeFont(selectedFont)
                                         },
                                         onBundleRestored = { bundle ->
                                             applyRestoredBackupBundle(bundle)
@@ -753,7 +748,7 @@ class NativeMainActivity : FragmentActivity() {
         TodoNotificationScheduler.cancelAllActiveNotifications(this, todos)
         QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this, quickNotes)
         appThemeMode = AppThemeMode.LIGHT
-        appDateTimeFont = AppDateTimeFont.MONO_DEFAULT
+        appDateTimeFont = AppDateTimeFont.SPACE_MONO
         logs = emptyList()
         legacyPrimaryLogsCount = 0
         quickNotes = emptyList()
