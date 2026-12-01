@@ -42,7 +42,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
@@ -73,6 +72,7 @@ import com.likkho.diary.nativeapp.ui.screens.SecretWritingScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsSubPage
 import com.likkho.diary.nativeapp.ui.screens.TodoModal
+import com.likkho.diary.nativeapp.ui.theme.AppDateTimeFont
 import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import com.likkho.diary.nativeapp.ui.theme.isSystemDarkConfiguration
@@ -120,8 +120,8 @@ class NativeMainActivity : FragmentActivity() {
     // Core UI State (Compose-observed)
     private var isHydratingVault by mutableStateOf(false)
     private var appThemeMode by mutableStateOf(AppThemeMode.LIGHT)
+    private var appDateTimeFont by mutableStateOf(AppDateTimeFont.MONO_DEFAULT)
     private var currentHourOfDay by mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
-    private var isFullScreen by mutableStateOf(false)
     private var isLocked by mutableStateOf(true)
     private var currentVaultMode by mutableStateOf(VaultMode.PRIMARY)
     private var currentRoute by mutableStateOf(NativeScreenRoute.HOME)
@@ -148,6 +148,7 @@ class NativeMainActivity : FragmentActivity() {
     private var openedFromExternalQuickNoteIntent by mutableStateOf(false)
     private var showStandaloneTodoModal by mutableStateOf(false)
     private var openedFromExternalTodoIntent by mutableStateOf(false)
+    private var isDismissingStandaloneModal by mutableStateOf(false)
 
     // Status & Export Progress Banners
     private var statusBanner by mutableStateOf<String?>(null)
@@ -160,6 +161,7 @@ class NativeMainActivity : FragmentActivity() {
 
     // Security & Picker Tracking
     private var isSystemPickerActive = false
+    private var isActivityForeground by mutableStateOf(false)
     private var recentsPrivacyOverlayView: View? = null
 
     // Permission Launcher
@@ -175,8 +177,8 @@ class NativeMainActivity : FragmentActivity() {
         exportEngine = NativeExportEngine(applicationContext, repository, mediaEngine)
 
         appThemeMode = repository.getThemeMode()
+        appDateTimeFont = repository.getDateTimeFont()
         currentHourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        isFullScreen = repository.isFullScreenEnabled()
 
         val initialPalette = resolveLikkhoPalette(
             context = applicationContext,
@@ -194,7 +196,7 @@ class NativeMainActivity : FragmentActivity() {
         val passcodeProtected = repository.isPasscodeProtectionFastHint()
 
         initPermissionLaunchers()
-        applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
+        applySystemBars(appThemeMode)
         applyPasscodeSecurityFlags(passcodeProtected)
 
         parseIncomingIntent(intent)
@@ -215,18 +217,29 @@ class NativeMainActivity : FragmentActivity() {
                         val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                         if (nowHour != currentHourOfDay) {
                             currentHourOfDay = nowHour
-                            applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
+                            applySystemBars(appThemeMode)
                         }
                         delay(60_000L)
                     }
                 }
             }
 
+            LaunchedEffect(statusBanner) {
+                if (statusBanner != null) {
+                    delay(3200L)
+                    statusBanner = null
+                }
+            }
+
             LikkhoTheme(
                 themeMode = appThemeMode,
+                dateTimeFont = appDateTimeFont,
                 currentHourOfDay = currentHourOfDay
             ) {
                 val rootColors = LikkhoTheme.colors
+                val isStandaloneCaptureOpen = showStandaloneQuickNoteModal ||
+                    showStandaloneTodoModal ||
+                    isDismissingStandaloneModal
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -247,10 +260,20 @@ class NativeMainActivity : FragmentActivity() {
                             .align(Alignment.BottomCenter)
                     )
                     when {
+                        isStandaloneCaptureOpen -> {
+                            // Neutral scrim host while shortcut/tile capture dialog is open (no lockscreen/biometric interruption, no vault data exposed)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(rootColors.bg)
+                            )
+                        }
+
                         isLocked -> {
                             PasscodeLockScreen(
                                 repository = repository,
                                 biometricsEnabled = repository.isBiometricEnabled() && repository.hasPrimaryPasscode(),
+                                isActivityForeground = isActivityForeground,
                                 onUnlocked = { unlockedMode ->
                                     onVaultUnlocked(unlockedMode)
                                 }
@@ -375,7 +398,7 @@ class NativeMainActivity : FragmentActivity() {
                                     SettingsScreen(
                                         vaultMode = currentVaultMode,
                                         themeMode = appThemeMode,
-                                        isFullScreen = isFullScreen,
+                                        dateTimeFont = appDateTimeFont,
                                         logs = logs,
                                         legacyPrimaryLogsCount = if (currentVaultMode == VaultMode.DECOY) legacyPrimaryLogsCount else 0,
                                         documents = documents,
@@ -387,12 +410,11 @@ class NativeMainActivity : FragmentActivity() {
                                         onSelectThemeMode = { selectedMode ->
                                             appThemeMode = selectedMode
                                             repository.setThemeMode(selectedMode)
-                                            applySystemBarsAndFullScreen(selectedMode, isFullScreen)
+                                            applySystemBars(selectedMode)
                                         },
-                                        onToggleFullScreen = { enabled ->
-                                            isFullScreen = enabled
-                                            repository.setFullScreenEnabled(enabled)
-                                            applySystemBarsAndFullScreen(appThemeMode, enabled)
+                                        onSelectDateTimeFont = { selectedFont ->
+                                            appDateTimeFont = selectedFont
+                                            repository.setDateTimeFont(selectedFont)
                                         },
                                         onBundleRestored = { bundle ->
                                             applyRestoredBackupBundle(bundle)
@@ -507,10 +529,11 @@ class NativeMainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         currentInstance = this
+        isActivityForeground = true
         isSystemPickerActive = false
         hideRecentsPrivacyShield()
         currentHourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
+        applySystemBars(appThemeMode)
         applyPasscodeSecurityFlags(repository.isAppPasscodeProtectionEnabled())
 
         checkPendingTodoDoneFromNotification()
@@ -520,6 +543,7 @@ class NativeMainActivity : FragmentActivity() {
     }
 
     override fun onPause() {
+        isActivityForeground = false
         clearNativeSelection()
         if (repository.isAppPasscodeProtectionEnabled() && !isSystemPickerActive) {
             showRecentsPrivacyShield()
@@ -528,9 +552,14 @@ class NativeMainActivity : FragmentActivity() {
     }
 
     override fun onStop() {
+        isActivityForeground = false
         clearNativeSelection()
+        isDismissingStandaloneModal = false
         if (repository.isAppPasscodeProtectionEnabled() && !isSystemPickerActive) {
             showRecentsPrivacyShield()
+            if (!isChangingConfigurations && !isLocked) {
+                lockVault()
+            }
         }
         super.onStop()
     }
@@ -544,7 +573,7 @@ class NativeMainActivity : FragmentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        applySystemBarsAndFullScreen(appThemeMode, isFullScreen)
+        applySystemBars(appThemeMode)
     }
 
     override fun onDestroy() {
@@ -724,7 +753,7 @@ class NativeMainActivity : FragmentActivity() {
         TodoNotificationScheduler.cancelAllActiveNotifications(this, todos)
         QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this, quickNotes)
         appThemeMode = AppThemeMode.LIGHT
-        isFullScreen = false
+        appDateTimeFont = AppDateTimeFont.MONO_DEFAULT
         logs = emptyList()
         legacyPrimaryLogsCount = 0
         quickNotes = emptyList()
@@ -738,7 +767,7 @@ class NativeMainActivity : FragmentActivity() {
         currentVaultMode = VaultMode.PRIMARY
         currentRoute = NativeScreenRoute.HOME
         isLocked = false
-        applySystemBarsAndFullScreen(AppThemeMode.LIGHT, false)
+        applySystemBars(AppThemeMode.LIGHT)
         applyPasscodeSecurityFlags(false)
         statusBanner = "All Likkho vault data cleared."
     }
@@ -926,6 +955,7 @@ class NativeMainActivity : FragmentActivity() {
             "com.likkho.diary.ACTION_QUICK_NOTE" == action ||
             "quick_note" == dataUri?.getQueryParameter("action")
         ) {
+            isDismissingStandaloneModal = false
             openedFromExternalQuickNoteIntent = true
             showStandaloneQuickNoteModal = true
             showStandaloneTodoModal = false
@@ -937,6 +967,7 @@ class NativeMainActivity : FragmentActivity() {
             TodoNotificationScheduler.ACTION_TODO == action ||
             "todo" == dataUri?.getQueryParameter("action")
         ) {
+            isDismissingStandaloneModal = false
             openedFromExternalTodoIntent = true
             showStandaloneTodoModal = true
             showStandaloneQuickNoteModal = false
@@ -1191,25 +1222,35 @@ class NativeMainActivity : FragmentActivity() {
             if (!isLocked && targetMode == currentVaultMode) {
                 quickNotes = nextNotes
             }
+            if (shouldMinimize || isLocked) {
+                isDismissingStandaloneModal = true
+            }
             showStandaloneQuickNoteModal = false
             openedFromExternalQuickNoteIntent = false
             Toast.makeText(
                 this@NativeMainActivity,
-                "Quick Note saved silently",
+                "Quick Note saved",
                 Toast.LENGTH_SHORT
             ).show()
             if (shouldMinimize) {
                 minimizeModalHost()
+            } else {
+                isDismissingStandaloneModal = false
             }
         }
     }
 
     private fun dismissStandaloneQuickNoteModal() {
         val shouldMinimize = openedFromExternalQuickNoteIntent
+        if (shouldMinimize || isLocked) {
+            isDismissingStandaloneModal = true
+        }
         showStandaloneQuickNoteModal = false
         openedFromExternalQuickNoteIntent = false
         if (shouldMinimize) {
             minimizeModalHost()
+        } else {
+            isDismissingStandaloneModal = false
         }
     }
 
@@ -1223,6 +1264,9 @@ class NativeMainActivity : FragmentActivity() {
             }
             if (!isLocked && currentVaultMode == VaultMode.PRIMARY) {
                 todos = nextTodos
+            }
+            if (shouldMinimize || isLocked) {
+                isDismissingStandaloneModal = true
             }
             showStandaloneTodoModal = false
             openedFromExternalTodoIntent = false
@@ -1238,16 +1282,23 @@ class NativeMainActivity : FragmentActivity() {
             ).show()
             if (shouldMinimize) {
                 minimizeModalHost()
+            } else {
+                isDismissingStandaloneModal = false
             }
         }
     }
 
     private fun dismissStandaloneTodoModal() {
         val shouldMinimize = openedFromExternalTodoIntent
+        if (shouldMinimize || isLocked) {
+            isDismissingStandaloneModal = true
+        }
         showStandaloneTodoModal = false
         openedFromExternalTodoIntent = false
         if (shouldMinimize) {
             minimizeModalHost()
+        } else {
+            isDismissingStandaloneModal = false
         }
     }
 
@@ -1321,9 +1372,9 @@ class NativeMainActivity : FragmentActivity() {
         }
     }
 
-    // ==================== Window System Bars, Fullscreen & Privacy Shield ====================
+    // ==================== Window System Bars & Privacy Shield ====================
 
-    private fun applySystemBarsAndFullScreen(themeMode: AppThemeMode, fullScreen: Boolean) {
+    private fun applySystemBars(themeMode: AppThemeMode) {
         mainHandler.post {
             runCatching {
                 val win = window ?: return@runCatching
@@ -1363,14 +1414,7 @@ class NativeMainActivity : FragmentActivity() {
                 val controller = WindowCompat.getInsetsController(win, decor)
                 controller.isAppearanceLightStatusBars = !palette.isDark
                 controller.isAppearanceLightNavigationBars = !palette.isDark
-
-                if (fullScreen) {
-                    controller.systemBarsBehavior =
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
-                } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars())
-                }
+                controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
     }

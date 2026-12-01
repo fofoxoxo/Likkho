@@ -92,6 +92,7 @@ import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.notifications.ReminderAlarmScheduler
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
@@ -467,33 +468,6 @@ fun RemindersTabScreen(
                 }
             }
 
-            if (!feedbackBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.emerald.copy(alpha = 0.08f))
-                        .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = colors.emerald,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = feedbackBanner.orEmpty(),
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
             if (filteredReminders.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -622,6 +596,12 @@ fun RemindersTabScreen(
                 color = Color.White
             )
         }
+
+        LikkhoFloatingToast(
+            message = feedbackBanner,
+            bottomPadding = 76.dp,
+            onDismiss = { feedbackBanner = null }
+        )
 
         if (isCreatingReminder || editingReminder != null) {
             ReminderEditorDialog(
@@ -837,7 +817,7 @@ private fun ReminderCardItem(
                     Text(
                         text = formatShortDateTime(reminder.triggerAtMs),
                         style = TextStyle(
-                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontFamily = LikkhoTheme.dateTimeFont,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (isOverdue) colors.crimson else colors.text,
@@ -1326,7 +1306,7 @@ private fun ReminderEditorDialog(
                     )
                     Text(
                         text = formatPickerDate(triggerAtMs),
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.text,
@@ -1354,7 +1334,7 @@ private fun ReminderEditorDialog(
                     )
                     Text(
                         text = formatShortTime(triggerAtMs),
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.text,
@@ -1380,7 +1360,7 @@ private fun ReminderEditorDialog(
             ) {
                 Text(
                     text = relativeLabel,
-                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontFamily = LikkhoTheme.dateTimeFont,
                     fontSize = 10.sp,
                     color = if (isPastSelected) colors.crimson else colors.muted
                 )
@@ -1574,7 +1554,7 @@ private fun SnoozeReminderDialog(
                 Text(
                     text = formatShortDateTime(previewMs),
                     style = TextStyle(
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontSize = 10.sp,
                         color = colors.accent,
                         fontFeatureSettings = "tnum"

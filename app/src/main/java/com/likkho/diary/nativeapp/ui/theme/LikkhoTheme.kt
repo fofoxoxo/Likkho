@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -587,6 +588,163 @@ val CormorantGaramondFontFamily: FontFamily = FontFamily(
     Font(R.font.cormorant_garamond_italic, FontWeight.Normal, FontStyle.Italic)
 )
 
+val SixtyfourFontFamily: FontFamily = FontFamily(
+    Font(R.font.sixtyfour_regular, FontWeight.Normal, FontStyle.Normal)
+)
+
+val Vt323FontFamily: FontFamily = FontFamily(
+    Font(R.font.vt323_regular, FontWeight.Normal, FontStyle.Normal)
+)
+
+val SilkscreenFontFamily: FontFamily = FontFamily(
+    Font(R.font.silkscreen_regular, FontWeight.Normal, FontStyle.Normal),
+    Font(R.font.silkscreen_bold, FontWeight.Bold, FontStyle.Normal)
+)
+
+val SyneMonoFontFamily: FontFamily = FontFamily(
+    Font(R.font.syne_mono_regular, FontWeight.Normal, FontStyle.Normal)
+)
+
+val ShareTechMonoFontFamily: FontFamily = FontFamily(
+    Font(R.font.share_tech_mono_regular, FontWeight.Normal, FontStyle.Normal)
+)
+
+val JetBrainsMonoFontFamily: FontFamily = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal, FontStyle.Normal)
+)
+
+val SpaceMonoFontFamily: FontFamily = FontFamily(
+    Font(R.font.space_mono_regular, FontWeight.Normal, FontStyle.Normal),
+    Font(R.font.space_mono_bold, FontWeight.Bold, FontStyle.Normal)
+)
+
+val IbmPlexMonoFontFamily: FontFamily = FontFamily(
+    Font(R.font.ibm_plex_mono_regular, FontWeight.Normal, FontStyle.Normal),
+    Font(R.font.ibm_plex_mono_bold, FontWeight.Bold, FontStyle.Normal)
+)
+
+val FiraCodeFontFamily: FontFamily = FontFamily(
+    Font(R.font.fira_code_regular, FontWeight.Normal, FontStyle.Normal)
+)
+
+enum class AppDateTimeFont(
+    val storageKey: String,
+    val displayName: String,
+    val badge: String,
+    val sampleTag: String,
+    val isUniqueTemplate: Boolean = false
+) {
+    MONO_DEFAULT(
+        storageKey = "mono_default",
+        displayName = "Monospace (Default)",
+        badge = "DEFAULT · MONO",
+        sampleTag = "Crisp system fixed-width",
+        isUniqueTemplate = false
+    ),
+    SIXTYFOUR(
+        storageKey = "sixtyfour",
+        displayName = "Sixtyfour",
+        badge = "UNIQUE · PIXEL",
+        sampleTag = "Suggested retro 64-bit display",
+        isUniqueTemplate = true
+    ),
+    VT323(
+        storageKey = "vt323",
+        displayName = "VT323",
+        badge = "UNIQUE · CRT",
+        sampleTag = "Classic terminal phosphor",
+        isUniqueTemplate = true
+    ),
+    SILKSCREEN(
+        storageKey = "silkscreen",
+        displayName = "Silkscreen",
+        badge = "UNIQUE · 8-BIT",
+        sampleTag = "Sharp pixel grid numerals",
+        isUniqueTemplate = true
+    ),
+    SYNE_MONO(
+        storageKey = "syne_mono",
+        displayName = "Syne Mono",
+        badge = "UNIQUE · EDITORIAL",
+        sampleTag = "Avant-garde studio mono",
+        isUniqueTemplate = true
+    ),
+    SHARE_TECH_MONO(
+        storageKey = "share_tech_mono",
+        displayName = "Share Tech Mono",
+        badge = "UNIQUE · DIGITAL",
+        sampleTag = "Instrument panel readout",
+        isUniqueTemplate = true
+    ),
+    JETBRAINS_MONO(
+        storageKey = "jetbrains_mono",
+        displayName = "JetBrains Mono",
+        badge = "POPULAR · CODE",
+        sampleTag = "Clean modern monospace",
+        isUniqueTemplate = false
+    ),
+    SPACE_MONO(
+        storageKey = "space_mono",
+        displayName = "Space Mono",
+        badge = "POPULAR · GEOMETRIC",
+        sampleTag = "Editorial geometric typewriter",
+        isUniqueTemplate = false
+    ),
+    IBM_PLEX_MONO(
+        storageKey = "ibm_plex_mono",
+        displayName = "IBM Plex Mono",
+        badge = "POPULAR · CLEAN",
+        sampleTag = "Balanced technical grotesque",
+        isUniqueTemplate = false
+    ),
+    FIRA_CODE(
+        storageKey = "fira_code",
+        displayName = "Fira Code",
+        badge = "POPULAR · DEV",
+        sampleTag = "High-legibility developer mono",
+        isUniqueTemplate = false
+    ),
+    SERIF_EDITORIAL(
+        storageKey = "serif_editorial",
+        displayName = "Cormorant Serif",
+        badge = "POPULAR · SERIF",
+        sampleTag = "Classic editorial print serif",
+        isUniqueTemplate = false
+    ),
+    SANS_CLEAN(
+        storageKey = "sans_clean",
+        displayName = "Clean Sans",
+        badge = "POPULAR · SANS",
+        sampleTag = "Minimalist system sans",
+        isUniqueTemplate = false
+    );
+
+    fun resolveFontFamily(): FontFamily = when (this) {
+        MONO_DEFAULT -> FontFamily.Monospace
+        SIXTYFOUR -> SixtyfourFontFamily
+        VT323 -> Vt323FontFamily
+        SILKSCREEN -> SilkscreenFontFamily
+        SYNE_MONO -> SyneMonoFontFamily
+        SHARE_TECH_MONO -> ShareTechMonoFontFamily
+        JETBRAINS_MONO -> JetBrainsMonoFontFamily
+        SPACE_MONO -> SpaceMonoFontFamily
+        IBM_PLEX_MONO -> IbmPlexMonoFontFamily
+        FIRA_CODE -> FiraCodeFontFamily
+        SERIF_EDITORIAL -> CormorantGaramondFontFamily
+        SANS_CLEAN -> FontFamily.SansSerif
+    }
+
+    companion object {
+        fun fromStorageKey(key: String?): AppDateTimeFont {
+            val clean = key?.trim().orEmpty()
+            return entries.firstOrNull { it.storageKey == clean } ?: MONO_DEFAULT
+        }
+    }
+}
+
+val LocalLikkhoDateTimeFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
+val LocalLikkhoDateTimeFontMode = staticCompositionLocalOf { AppDateTimeFont.MONO_DEFAULT }
+
 object LikkhoFontFamilies {
     val Serif: FontFamily = CormorantGaramondFontFamily
     val Cormorant: FontFamily = CormorantGaramondFontFamily
@@ -684,11 +842,22 @@ object LikkhoTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalLikkhoColors.current
+
+    val dateTimeFont: FontFamily
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalLikkhoDateTimeFont.current
+
+    val dateTimeFontMode: AppDateTimeFont
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalLikkhoDateTimeFontMode.current
 }
 
 @Composable
 fun LikkhoTheme(
     themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    dateTimeFont: AppDateTimeFont = AppDateTimeFont.MONO_DEFAULT,
     darkTheme: Boolean = false,
     currentHourOfDay: Int? = null,
     content: @Composable () -> Unit
@@ -740,7 +909,15 @@ fun LikkhoTheme(
         )
     }
 
-    CompositionLocalProvider(LocalLikkhoColors provides palette) {
+    val resolvedDateTimeFamily = remember(dateTimeFont) {
+        dateTimeFont.resolveFontFamily()
+    }
+
+    CompositionLocalProvider(
+        LocalLikkhoColors provides palette,
+        LocalLikkhoDateTimeFont provides resolvedDateTimeFamily,
+        LocalLikkhoDateTimeFontMode provides dateTimeFont
+    ) {
         MaterialTheme(
             colorScheme = materialScheme,
             shapes = LikkhoShapes,

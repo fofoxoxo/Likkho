@@ -94,6 +94,7 @@ import com.likkho.diary.nativeapp.model.SecretMediaType
 import com.likkho.diary.nativeapp.model.SecretVaultMediaItem
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
@@ -359,34 +360,6 @@ fun SecretWritingScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-            } else if (!statusBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surface)
-                        .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = statusBanner,
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Dismiss banner",
-                        tint = colors.muted,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { onDismissStatusBanner() }
-                    )
-                }
             }
 
             if (activeSection == SecondSpaceSection.MEDIA_VAULT) {
@@ -592,6 +565,12 @@ fun SecretWritingScreen(
                 }
             }
         }
+
+        LikkhoFloatingToast(
+            message = statusBanner,
+            bottomPadding = 84.dp,
+            onDismiss = onDismissStatusBanner
+        )
 
         // Floating Rectangular "+ Write" Button (shown only on Reflections tab)
         if (activeSection == SecondSpaceSection.WRITING_TEXT &&
@@ -1129,7 +1108,7 @@ private fun SecretEntryRow(
                 Text(
                     text = if (showModified) "$modifiedDate · $modifiedTime" else "$createdDate · $createdTime",
                     style = TextStyle(
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontSize = 10.sp,
                         color = colors.muted,
                         fontFeatureSettings = "tnum"

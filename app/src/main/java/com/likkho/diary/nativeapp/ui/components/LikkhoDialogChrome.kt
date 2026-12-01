@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -67,6 +68,7 @@ fun LikkhoHairlineDialog(
     onDismissRequest: () -> Unit,
     title: String,
     subtitle: String? = null,
+    subtitleFontFamily: FontFamily = LikkhoFontFamilies.Mono,
     leadingIcon: ImageVector? = null,
     leadingIconTint: Color = LikkhoTheme.colors.accent,
     borderColor: Color = LikkhoTheme.colors.border,
@@ -192,7 +194,7 @@ fun LikkhoHairlineDialog(
                             if (!subtitle.isNullOrBlank()) {
                                 Text(
                                     text = subtitle,
-                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontFamily = subtitleFontFamily,
                                     fontSize = 10.sp,
                                     color = colors.muted,
                                     maxLines = 1,

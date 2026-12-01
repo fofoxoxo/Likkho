@@ -79,6 +79,7 @@ import kotlinx.coroutines.withContext
 fun PasscodeLockScreen(
     repository: NativeVaultRepository,
     biometricsEnabled: Boolean = repository.isBiometricEnabled(),
+    isActivityForeground: Boolean = true,
     onUnlocked: (VaultMode) -> Unit,
     onRequestBiometric: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -211,9 +212,9 @@ fun PasscodeLockScreen(
         }
     }
 
-    // Prompt biometrics ONCE when lockscreen opens (never interrupts typing)
-    LaunchedEffect(effectiveBiometricsEnabled) {
-        if (effectiveBiometricsEnabled && !hasAutoPromptedBio) {
+    // Prompt biometrics ONCE when lockscreen is foregrounded (never interrupts typing or fires in background)
+    LaunchedEffect(effectiveBiometricsEnabled, isActivityForeground) {
+        if (effectiveBiometricsEnabled && isActivityForeground && !hasAutoPromptedBio) {
             hasAutoPromptedBio = true
             delay(220L)
             val rem = withContext(Dispatchers.IO) {

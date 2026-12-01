@@ -28,6 +28,7 @@ import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.TrackerDayEntry
 import com.likkho.diary.nativeapp.model.VaultConfig
 import com.likkho.diary.nativeapp.model.VaultMode
+import com.likkho.diary.nativeapp.ui.theme.AppDateTimeFont
 import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
 import com.likkho.diary.nativeapp.ui.theme.resolveLikkhoPalette
 import org.json.JSONArray
@@ -1435,6 +1436,13 @@ class NativeVaultRepository(context: Context) {
             .apply()
     }
 
+    fun getDateTimeFont(): AppDateTimeFont =
+        AppDateTimeFont.fromStorageKey(safPrefs.getString(KEY_DATE_TIME_FONT, null))
+
+    fun setDateTimeFont(font: AppDateTimeFont) {
+        safPrefs.edit().putString(KEY_DATE_TIME_FONT, font.storageKey).apply()
+    }
+
     fun isFullScreenEnabled(): Boolean = safPrefs.getBoolean(KEY_FULLSCREEN_ENABLED, false)
 
     fun setFullScreenEnabled(enabled: Boolean) {
@@ -1647,6 +1655,7 @@ class NativeVaultRepository(context: Context) {
         private const val KEY_BIOMETRIC_ENABLED = "native_biometric_unlock_enabled"
         private const val KEY_DARK_THEME = "native_dark_theme_enabled"
         private const val KEY_THEME_MODE = "native_app_theme_mode"
+        private const val KEY_DATE_TIME_FONT = "saved_date_time_font"
         private const val KEY_DARK_ICONS_ON_LIGHT = "saved_dark_icons_on_light"
         private const val KEY_FULLSCREEN_ENABLED = "saved_fullscreen_enabled"
         private const val KEY_TODO_RETENTION_DAYS = "everyday_todo_retention_days"

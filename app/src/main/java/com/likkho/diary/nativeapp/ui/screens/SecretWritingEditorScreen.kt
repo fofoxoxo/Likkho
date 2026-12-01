@@ -971,7 +971,7 @@ fun SecretWritingEditorScreen(
                     val modDateStr = SimpleDateFormat("dd MMM yyyy · hh:mm a", Locale.ENGLISH).format(Date(lastUpdatedAt))
                     Text(
                         text = "Created $stableDateStamp · $stableTimeStamp\nUpdated $modDateStr",
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontSize = 10.sp,
                         lineHeight = 15.sp,
                         color = colors.muted

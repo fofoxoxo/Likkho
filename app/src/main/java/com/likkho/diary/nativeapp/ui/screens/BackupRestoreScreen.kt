@@ -74,6 +74,8 @@ import com.likkho.diary.nativeapp.model.MicRecordingSettings
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
 import com.likkho.diary.nativeapp.model.VaultConfig
 import com.likkho.diary.nativeapp.model.VaultMode
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
+import com.likkho.diary.nativeapp.ui.components.LikkhoToastTone
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import kotlinx.coroutines.Dispatchers
@@ -170,6 +172,13 @@ fun BackupRestoreScreen(
 
     LaunchedEffect(vaultMode, safTreeUri) {
         refreshInspect()
+    }
+
+    LaunchedEffect(statusBanner) {
+        if (statusBanner != null) {
+            delay(3400L)
+            statusBanner = null
+        }
     }
 
     BackHandler {
@@ -586,13 +595,17 @@ fun BackupRestoreScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
         // Header
         Row(
             modifier = Modifier
@@ -660,35 +673,6 @@ fun BackupRestoreScreen(
                 }
             }
 
-            statusBanner?.let { banner ->
-                val isSuccess = banner.type == BackupStatusType.SUCCESS
-                val accentColor = if (isSuccess) colors.emerald else colors.crimson
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(accentColor.copy(alpha = 0.10f))
-                        .border(1.dp, accentColor)
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isSuccess) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = banner.text,
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = if (isSuccess) colors.text else colors.crimson,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
             // 1. SAF Backup Folder Selection
             Column(
                 modifier = Modifier
@@ -752,7 +736,7 @@ fun BackupRestoreScreen(
                     val encLabel = if (backupMeta.usesCustomKey) "Personal Key Locked" else "App-Managed"
                     Text(
                         text = "Last Backup: $dateStr · ${backupMeta.entryCount} $unitLabel · ${formatReadableSize(backupMeta.sizeBytes)} · $encLabel",
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontSize = 10.sp,
                         color = colors.muted
                     )
@@ -1242,6 +1226,15 @@ fun BackupRestoreScreen(
                 }
             }
         }
+        }
+
+        LikkhoFloatingToast(
+            message = statusBanner?.text,
+            tone = statusBanner?.let {
+                if (it.type == BackupStatusType.SUCCESS) LikkhoToastTone.POSITIVE else LikkhoToastTone.NEGATIVE
+            },
+            onDismiss = { statusBanner = null }
+        )
     }
 }
 

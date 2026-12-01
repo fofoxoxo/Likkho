@@ -56,6 +56,7 @@ import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
@@ -156,40 +157,14 @@ fun NotesTabScreen(
             .sortedByDescending { maxOf(it.updatedAt, it.createdAt) }
     }
 
+    val activeFeedback = externalFeedbackBanner?.takeIf { it.isNotBlank() } ?: feedbackBanner
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            val activeFeedback = externalFeedbackBanner?.takeIf { it.isNotBlank() } ?: feedbackBanner
-            if (!activeFeedback.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.emerald.copy(alpha = 0.08f))
-                        .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = colors.emerald,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = activeFeedback,
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
             if (filteredNotes.isEmpty()) {
                 NotesEmptyState(
                     hasSearchQuery = searchQuery.trim().isNotEmpty(),
@@ -264,6 +239,12 @@ fun NotesTabScreen(
                 color = Color.White
             )
         }
+
+        LikkhoFloatingToast(
+            message = activeFeedback,
+            bottomPadding = 76.dp,
+            onDismiss = { feedbackBanner = null }
+        )
     }
 
     if (isCreatingNote || editingNote != null) {
@@ -394,7 +375,7 @@ private fun EverydayNoteCard(
                 Text(
                     text = formattedStamp,
                     style = TextStyle(
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         color = colors.muted,

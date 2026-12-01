@@ -370,7 +370,7 @@ fun TodoModal(
                         text = dueAtMs?.let {
                             SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(it))
                         } ?: "Set Due Alert (Optional)",
-                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontFamily = if (dueAtMs != null) LikkhoTheme.dateTimeFont else LikkhoFontFamilies.Sans,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
                         color = if (dueAtMs != null) colors.accent else colors.muted,

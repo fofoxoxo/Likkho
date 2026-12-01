@@ -93,8 +93,10 @@ import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
+import com.likkho.diary.nativeapp.ui.theme.AppDateTimeFont
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import kotlinx.coroutines.Dispatchers
@@ -293,34 +295,6 @@ fun EverydayShellScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-            } else if (!statusBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surface)
-                        .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = statusBanner,
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Dismiss banner",
-                        tint = colors.muted,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { onDismissStatusBanner() }
-                    )
-                }
             }
 
             EverydayDateTimeBox(
@@ -369,6 +343,12 @@ fun EverydayShellScreen(
                 }
             }
         }
+
+        LikkhoFloatingToast(
+            message = statusBanner,
+            bottomPadding = 76.dp,
+            onDismiss = onDismissStatusBanner
+        )
 
         if (isCreatingNote || editingNote != null) {
             QuickNoteModal(
@@ -524,6 +504,9 @@ private fun EverydayDateTimeBox(
         }
     }
 
+    val isSixtyfour = LikkhoTheme.dateTimeFontMode == AppDateTimeFont.SIXTYFOUR
+    val dateTimeFont = LikkhoTheme.dateTimeFont
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -535,10 +518,10 @@ private fun EverydayDateTimeBox(
         Text(
             text = formattedTime,
             style = TextStyle(
-                fontFamily = LikkhoFontFamilies.Mono,
+                fontFamily = dateTimeFont,
                 fontWeight = FontWeight.Bold,
-                fontSize = 26.sp,
-                letterSpacing = 0.5.sp,
+                fontSize = if (isSixtyfour) 18.sp else 26.sp,
+                letterSpacing = if (isSixtyfour) 0.sp else 0.5.sp,
                 color = colors.text,
                 fontFeatureSettings = "tnum"
             ),
@@ -554,10 +537,10 @@ private fun EverydayDateTimeBox(
             Text(
                 text = formattedDate,
                 style = TextStyle(
-                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontFamily = dateTimeFont,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp,
-                    letterSpacing = 0.2.sp,
+                    fontSize = if (isSixtyfour) 10.sp else 13.sp,
+                    letterSpacing = if (isSixtyfour) 0.sp else 0.2.sp,
                     color = colors.muted,
                     fontFeatureSettings = "tnum"
                 ),
@@ -577,10 +560,10 @@ private fun EverydayDateTimeBox(
                     Text(
                         text = counterBadge,
                         style = TextStyle(
-                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontFamily = dateTimeFont,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.4.sp,
+                            fontSize = if (isSixtyfour) 8.sp else 10.sp,
+                            letterSpacing = if (isSixtyfour) 0.sp else 0.4.sp,
                             color = colors.accent,
                             fontFeatureSettings = "tnum"
                         ),
@@ -1254,33 +1237,6 @@ private fun EverydayTodosSheet(
             }
             HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
 
-            if (!feedbackBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.emerald.copy(alpha = 0.08f))
-                        .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = colors.emerald,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = feedbackBanner!!,
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
             if (filteredTodos.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -1424,6 +1380,12 @@ private fun EverydayTodosSheet(
                 color = Color.White
             )
         }
+
+        LikkhoFloatingToast(
+            message = feedbackBanner,
+            bottomPadding = 76.dp,
+            onDismiss = { feedbackBanner = null }
+        )
     }
 
     if (showCreateModal || editingTodo != null) {
@@ -1587,8 +1549,8 @@ private fun EverydayTodoCard(
                             )
                             Text(
                                 text = formattedDue,
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontSize = 10.sp,
+                                fontFamily = LikkhoTheme.dateTimeFont,
+                                fontSize = if (LikkhoTheme.dateTimeFontMode == AppDateTimeFont.SIXTYFOUR) 8.sp else 10.sp,
                                 color = if (isOverdue) colors.crimson else colors.text
                             )
                         }

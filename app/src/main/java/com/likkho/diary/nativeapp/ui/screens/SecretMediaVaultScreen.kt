@@ -115,6 +115,7 @@ import com.likkho.diary.nativeapp.model.SecretVaultMediaItem
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
@@ -551,31 +552,6 @@ fun SecretMediaVaultScreen(
                     )
                 }
                 HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-            } else if (!feedbackBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.emerald.copy(alpha = 0.08f))
-                        .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = colors.emerald,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = feedbackBanner.orEmpty(),
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
             }
 
             if (filteredMedia.isEmpty()) {
@@ -718,6 +694,11 @@ fun SecretMediaVaultScreen(
                 }
             }
         }
+
+        LikkhoFloatingToast(
+            message = feedbackBanner,
+            onDismiss = { feedbackBanner = null }
+        )
     }
 
     // Full-Screen Photo Viewer
@@ -1981,33 +1962,6 @@ fun SecretEncryptedTextFilesSection(
             }
             HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
 
-            if (!feedbackBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.emerald.copy(alpha = 0.08f))
-                        .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = colors.emerald,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = feedbackBanner.orEmpty(),
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
             if (filteredTextNotes.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -2097,6 +2051,11 @@ fun SecretEncryptedTextFilesSection(
                 }
             }
         }
+
+        LikkhoFloatingToast(
+            message = feedbackBanner,
+            onDismiss = { feedbackBanner = null }
+        )
     }
 
     // View Encrypted Text Note Dialog
@@ -2356,7 +2315,7 @@ private fun SecretEncryptedTextCard(
         Text(
             text = "${item.textContent.length} chars · ${formatSecretMediaSize(item.fileSizeBytes)} · ${formatShortSecretDate(epoch)}",
             style = TextStyle(
-                fontFamily = LikkhoFontFamilies.Mono,
+                fontFamily = LikkhoTheme.dateTimeFont,
                 fontSize = 10.sp,
                 color = colors.muted,
                 fontFeatureSettings = "tnum"

@@ -72,6 +72,7 @@ import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
@@ -349,13 +350,17 @@ fun QuickNotesManagerScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
         // Header
         Row(
             modifier = Modifier
@@ -435,34 +440,6 @@ fun QuickNotesManagerScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!toastMsg.isNullOrBlank()) {
-                item(key = "toast") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.emerald.copy(alpha = 0.10f))
-                            .border(1.dp, colors.emerald)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = null,
-                            tint = colors.emerald,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = toastMsg!!,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.text
-                        )
-                    }
-                }
-            }
-
             if (notes.isEmpty()) {
                 item(key = "empty") {
                     Column(
@@ -547,6 +524,12 @@ fun QuickNotesManagerScreen(
                 }
             }
         }
+        }
+
+        LikkhoFloatingToast(
+            message = toastMsg,
+            onDismiss = { toastMsg = null }
+        )
     }
 
     if (isCreatingNew || editingNote != null) {
@@ -625,7 +608,7 @@ private fun QuickNoteCardItem(
                 Text(
                     text = formattedStamp,
                     style = TextStyle(
-                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontFamily = LikkhoTheme.dateTimeFont,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         color = colors.muted,

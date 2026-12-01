@@ -113,6 +113,7 @@ import com.likkho.diary.nativeapp.notifications.ReminderAlarmScheduler
 import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
@@ -662,11 +663,14 @@ fun HabitHubTabScreen(
 
     // ==================== Layout ====================
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg)
     ) {
+        Column(
+            modifier = Modifier.fillMaxSize()
+        ) {
         // 4-Sub-View Top Segmented Strip (hidden while inspecting a specific habit calendar)
         if (selectedTracker == null) {
             Row(
@@ -717,33 +721,6 @@ fun HabitHubTabScreen(
                 }
             }
             HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-        }
-
-        if (!feedbackBanner.isNullOrBlank() && activeSubView != HabitHubSubView.ALARMS) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.emerald.copy(alpha = 0.08f))
-                    .border(LikkhoHairlineBorder, colors.emerald, RectangleShape)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = null,
-                    tint = colors.emerald,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = feedbackBanner.orEmpty(),
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.text,
-                    modifier = Modifier.weight(1f)
-                )
-            }
         }
 
         Box(
@@ -917,6 +894,13 @@ fun HabitHubTabScreen(
                 }
             }
         }
+        }
+
+        LikkhoFloatingToast(
+            message = if (activeSubView != HabitHubSubView.ALARMS) feedbackBanner else null,
+            bottomPadding = 76.dp,
+            onDismiss = { feedbackBanner = null }
+        )
     }
 
     // ==================== Modals & Dialogs ====================

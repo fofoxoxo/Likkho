@@ -96,8 +96,10 @@ import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.CanvasAudioAttachment
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
+import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
+import com.likkho.diary.nativeapp.ui.components.LikkhoToastTone
 import com.likkho.diary.nativeapp.model.DiaryLog
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
 import com.likkho.diary.nativeapp.model.VaultConfig
@@ -204,8 +206,15 @@ fun BackedUpDiariesScreen(
 
     LaunchedEffect(statusBanner) {
         if (statusBanner != null) {
-            delay(3000L)
+            delay(3200L)
             statusBanner = null
+        }
+    }
+
+    LaunchedEffect(errorMsg) {
+        if (errorMsg != null) {
+            delay(3600L)
+            errorMsg = null
         }
     }
 
@@ -346,13 +355,17 @@ fun BackedUpDiariesScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
         // Header
         Row(
             modifier = Modifier
@@ -844,40 +857,6 @@ fun BackedUpDiariesScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (!statusBanner.isNullOrBlank()) {
-                    item(key = "status_banner") {
-                        Text(
-                            text = statusBanner!!,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                            color = colors.emerald,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.emerald.copy(alpha = 0.10f))
-                                .border(1.dp, colors.emerald)
-                                .padding(10.dp)
-                        )
-                    }
-                }
-
-                if (!errorMsg.isNullOrBlank()) {
-                    item(key = "error_banner") {
-                        Text(
-                            text = errorMsg!!,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                            color = colors.crimson,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.crimson.copy(alpha = 0.10f))
-                                .border(1.dp, colors.crimson)
-                                .padding(10.dp)
-                        )
-                    }
-                }
-
                 if (filteredDiaries.isEmpty()) {
                     item(key = "empty_diaries") {
                         Column(
@@ -937,7 +916,7 @@ fun BackedUpDiariesScreen(
                                     Text(
                                         text = "${diary.dateStamp} · ${diary.timeStamp}",
                                         style = TextStyle(
-                                            fontFamily = LikkhoFontFamilies.Mono,
+                                            fontFamily = LikkhoTheme.dateTimeFont,
                                             fontSize = 10.sp,
                                             color = colors.muted,
                                             fontFeatureSettings = "tnum"
@@ -1121,6 +1100,18 @@ fun BackedUpDiariesScreen(
                 }
             }
         }
+        }
+
+        val activeToastMessage = errorMsg?.takeIf { it.isNotBlank() } ?: statusBanner
+        val activeToastTone = if (!errorMsg.isNullOrBlank()) LikkhoToastTone.NEGATIVE else null
+        LikkhoFloatingToast(
+            message = activeToastMessage,
+            tone = activeToastTone,
+            onDismiss = {
+                errorMsg = null
+                statusBanner = null
+            }
+        )
     }
 
     // ==================== Individual Diary PIN Dialog ====================
@@ -1411,6 +1402,7 @@ private fun BackedUpDiaryReaderDialog(
         },
         title = diary.heading.ifBlank { "Untitled Diary" },
         subtitle = "${diary.dateStamp} · ${diary.timeStamp}",
+        subtitleFontFamily = LikkhoTheme.dateTimeFont,
         leadingIcon = Icons.Outlined.Book,
         maxWidth = 520.dp,
         maxHeight = 680.dp,
