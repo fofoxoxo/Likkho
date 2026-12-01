@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -913,6 +915,17 @@ fun LikkhoTheme(
         dateTimeFont.resolveFontFamily()
     }
 
+    val textSelectionColors = remember(palette) {
+        TextSelectionColors(
+            handleColor = palette.accent,
+            backgroundColor = if (palette.isDark) {
+                palette.link.copy(alpha = 0.30f)
+            } else {
+                palette.accent.copy(alpha = 0.24f)
+            }
+        )
+    }
+
     CompositionLocalProvider(
         LocalLikkhoColors provides palette,
         LocalLikkhoDateTimeFont provides resolvedDateTimeFamily,
@@ -921,8 +934,12 @@ fun LikkhoTheme(
         MaterialTheme(
             colorScheme = materialScheme,
             shapes = LikkhoShapes,
-            typography = LikkhoTypography,
-            content = content
-        )
+            typography = LikkhoTypography
+        ) {
+            CompositionLocalProvider(
+                LocalTextSelectionColors provides textSelectionColors,
+                content = content
+            )
+        }
     }
 }

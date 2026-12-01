@@ -44,6 +44,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.likkho.diary.R
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.export.NativeExportEngine
@@ -168,6 +169,8 @@ class NativeMainActivity : FragmentActivity() {
     private lateinit var notifPermissionLauncher: ActivityResultLauncher<String>
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Switch away from the launch theme immediately so Compose PopupLayout windows (cursor/selection handles) never inherit launch background drawables
+        setTheme(R.style.AppTheme_NoActionBar)
         // Follow system dark configuration so System / Auto and Dynamic Color themes track OS dark mode accurately
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 

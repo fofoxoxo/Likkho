@@ -403,7 +403,7 @@ jobs:
                   <item name="android:background">@null</item>
               </style>
               <style name="AppTheme.NoActionBarLaunch" parent="AppTheme.NoActionBar">
-                  <item name="android:background">#ffffff</item>
+                  <item name="android:windowBackground">#ffffff</item>
               </style>
           </resources>
           EOF
