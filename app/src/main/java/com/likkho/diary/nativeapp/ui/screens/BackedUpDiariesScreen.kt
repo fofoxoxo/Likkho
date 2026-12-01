@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -88,10 +89,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.text.HtmlCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.likkho.diary.nativeapp.crypto.InvalidEncryptionKeyException
 import com.likkho.diary.nativeapp.crypto.SafBackupInspectResult
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
+import com.likkho.diary.nativeapp.data.SafLinkStatus
 import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.CanvasAudioAttachment
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
@@ -132,16 +137,19 @@ fun BackedUpDiariesScreen(
     streamCryptoEngine: StreamCryptoEngine,
     mediaEngine: NativeMediaEngine,
     onRestoreSingleDiary: (DiaryLog) -> Unit,
+    onSystemPickerStateChanged: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val vaultCfg = remember(vaultMode) { VaultConfig.forMode(vaultMode) }
 
-    var safTreeUri by remember(vaultMode) { mutableStateOf(repository.getSafTreeUri(vaultMode)) }
-    var safFolderLabel by remember(vaultMode) { mutableStateOf(repository.getSafFolderDisplayName(vaultMode)) }
+    var safLinkState by remember(vaultMode) { mutableStateOf(repository.getSafFolderLinkState(vaultMode)) }
+    val safTreeUri = safLinkState.treeUri
+    val safFolderLabel = safLinkState.displayName
     var safInspect by remember(vaultMode) { mutableStateOf<SafBackupInspectResult?>(null) }
 
     var unlockedBundle by remember(vaultMode) { mutableStateOf<VaultBackupBundle?>(null) }
@@ -170,14 +178,34 @@ fun BackedUpDiariesScreen(
     val isCoolingDown = cooldownSec > 0
 
     suspend fun refreshInspect() {
-        val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
-        safInspect = withContext(Dispatchers.IO) {
-            streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+        val freshState = repository.getSafFolderLinkState(vaultMode)
+        safLinkState = freshState
+        val uri = freshState.treeUri
+        safInspect = if (uri != null) {
+            withContext(Dispatchers.IO) {
+                streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+            }
+        } else {
+            null
         }
     }
 
     LaunchedEffect(vaultMode, safTreeUri) {
         refreshInspect()
+    }
+
+    DisposableEffect(lifecycleOwner, vaultMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                safLinkState = repository.getSafFolderLinkState(vaultMode)
+                scope.launch { refreshInspect() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onSystemPickerStateChanged(false)
+        }
     }
 
     BackHandler {
@@ -221,11 +249,18 @@ fun BackedUpDiariesScreen(
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { pickedUri: Uri? ->
+        onSystemPickerStateChanged(false)
         if (pickedUri != null) {
-            repository.persistSafTreeUri(vaultMode, pickedUri)
-            safTreeUri = repository.getSafTreeUri(vaultMode)
-            safFolderLabel = repository.getSafFolderDisplayName(vaultMode)
-            errorMsg = null
+            val updatedState = repository.persistSafTreeUri(vaultMode, pickedUri)
+            safLinkState = updatedState
+            if (!updatedState.lastError.isNullOrBlank()) {
+                errorMsg = updatedState.lastError
+            } else {
+                errorMsg = null
+                if (updatedState.status == SafLinkStatus.LINKED) {
+                    statusBanner = "Vault folder linked: ${updatedState.displayName.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}"
+                }
+            }
             scope.launch { refreshInspect() }
         }
     }
@@ -240,9 +275,16 @@ fun BackedUpDiariesScreen(
                 errorMsg = "Too many wrong attempts. Please wait ${rem}s."
                 return@launch
             }
-            val treeUri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
+            val freshState = repository.getSafFolderLinkState(vaultMode)
+            safLinkState = freshState
+            val treeUri = freshState.treeUri
             if (treeUri == null) {
-                errorMsg = "Please choose your Backup Folder first."
+                safInspect = null
+                errorMsg = if (freshState.status == SafLinkStatus.PERMISSION_REVOKED) {
+                    "Backup folder access was revoked in system settings. Please re-link your Vault Folder."
+                } else {
+                    "Please choose your Backup Folder first."
+                }
                 return@launch
             }
 
@@ -284,7 +326,12 @@ fun BackedUpDiariesScreen(
                     errorMsg = badKey.message ?: "Incorrect Encryption Key."
                 }
             } catch (err: Throwable) {
-                errorMsg = err.message ?: "Unable to read backed-up vault."
+                if (err is SecurityException || err.cause is SecurityException) {
+                    safLinkState = repository.getSafFolderLinkState(vaultMode)
+                    errorMsg = "Folder access was revoked or unavailable. Please re-link your Vault Folder."
+                } else {
+                    errorMsg = err.message ?: "Unable to read backed-up vault."
+                }
             } finally {
                 isUnlocking = false
             }
@@ -294,7 +341,18 @@ fun BackedUpDiariesScreen(
     fun handleDeleteFromBackup(target: DiaryLog) {
         val currentBundle = unlockedBundle ?: return
         val key = unlockedPassphrase
-        val treeUri = safTreeUri ?: repository.getSafTreeUri(vaultMode) ?: return
+        val freshState = repository.getSafFolderLinkState(vaultMode)
+        safLinkState = freshState
+        val treeUri = freshState.treeUri
+        if (treeUri == null) {
+            pendingDeleteDiary = null
+            errorMsg = if (freshState.status == SafLinkStatus.PERMISSION_REVOKED) {
+                "Folder access was revoked in system settings. Please re-link your Vault Folder."
+            } else {
+                "Please choose your Backup Folder first."
+            }
+            return
+        }
         if (safInspect?.requiresCustomKey == true && key.isBlank()) return
 
         scope.launch {
@@ -320,7 +378,12 @@ fun BackedUpDiariesScreen(
                 refreshInspect()
                 statusBanner = "Deleted \"${target.heading.ifBlank { "Untitled Diary" }}\" from backup."
             } catch (err: Throwable) {
-                errorMsg = err.message ?: "Failed to update backup file."
+                if (err is SecurityException || err.cause is SecurityException) {
+                    safLinkState = repository.getSafFolderLinkState(vaultMode)
+                    errorMsg = "Folder access was revoked or unavailable. Please re-link your Vault Folder."
+                } else {
+                    errorMsg = err.message ?: "Failed to update backup file."
+                }
                 pendingDeleteDiary = null
             } finally {
                 isUpdatingBackup = false
@@ -546,52 +609,133 @@ fun BackedUpDiariesScreen(
                                 color = colors.text
                             )
                         }
-                        if (safTreeUri != null) {
-                            Text(
-                                text = "✓ Linked",
-                                fontFamily = LikkhoFontFamilies.Sans,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                color = colors.emerald
-                            )
+                        when (safLinkState.status) {
+                            SafLinkStatus.LINKED -> {
+                                Text(
+                                    text = "✓ Linked",
+                                    fontFamily = LikkhoFontFamilies.Sans,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = colors.emerald
+                                )
+                            }
+                            SafLinkStatus.PERMISSION_REVOKED -> {
+                                Text(
+                                    text = "Access Revoked",
+                                    fontFamily = LikkhoFontFamilies.Sans,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = colors.crimson
+                                )
+                            }
+                            SafLinkStatus.NOT_SELECTED -> {
+                                Text(
+                                    text = "Not Linked",
+                                    fontFamily = LikkhoFontFamilies.Sans,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    color = colors.muted
+                                )
+                            }
                         }
                     }
 
                     val resolvedArchiveName = safInspect?.fileName?.takeIf { it.isNotBlank() } ?: vaultCfg.dbFilename
                     Text(
-                        text = if (safTreeUri != null) {
-                            "${safFolderLabel.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}/$resolvedArchiveName"
-                        } else {
-                            "Choose the folder containing your ${vaultCfg.safFolderName} backup."
+                        text = when (safLinkState.status) {
+                            SafLinkStatus.LINKED -> {
+                                val sharedHint = if (safLinkState.isSharedFromPrimary) " (Shared)" else ""
+                                "${safFolderLabel.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}/$resolvedArchiveName$sharedHint"
+                            }
+                            SafLinkStatus.PERMISSION_REVOKED -> {
+                                "Folder access for \"${safFolderLabel.ifEmpty { "previous folder" }}\" was revoked in system settings. Re-link a folder to browse backed-up diaries."
+                            }
+                            SafLinkStatus.NOT_SELECTED -> {
+                                "Choose the folder containing your ${vaultCfg.safFolderName} backup."
+                            }
                         },
                         fontFamily = LikkhoFontFamilies.Mono,
                         fontSize = 11.sp,
-                        color = colors.muted
+                        color = if (safLinkState.status == SafLinkStatus.PERMISSION_REVOKED) colors.crimson else colors.muted
                     )
 
                     Row(
-                        modifier = Modifier
-                            .height(38.dp)
-                            .background(colors.surface)
-                            .border(1.dp, colors.border)
-                            .clickable(enabled = !isUnlocking) { folderPickerLauncher.launch(null) }
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FolderOpen,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (safTreeUri != null) "Change Folder" else "Choose Backup Folder",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            color = colors.text
-                        )
+                        Row(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .background(colors.surface)
+                                .border(
+                                    1.dp,
+                                    if (safLinkState.status == SafLinkStatus.PERMISSION_REVOKED) colors.crimson else colors.border
+                                )
+                                .clickable(enabled = !isUnlocking) {
+                                    onSystemPickerStateChanged(true)
+                                    try {
+                                        folderPickerLauncher.launch(null)
+                                    } catch (_: Exception) {
+                                        onSystemPickerStateChanged(false)
+                                        errorMsg = "Unable to open folder picker on this device."
+                                    }
+                                }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = when (safLinkState.status) {
+                                    SafLinkStatus.LINKED -> "Change Folder"
+                                    SafLinkStatus.PERMISSION_REVOKED -> "Re-link Folder"
+                                    SafLinkStatus.NOT_SELECTED -> "Choose Backup Folder"
+                                },
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = colors.text
+                            )
+                        }
+
+                        if (repository.hasExplicitSafTreeUri(vaultMode)) {
+                            Row(
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.border)
+                                    .clickable(enabled = !isUnlocking) {
+                                        safLinkState = repository.unlinkSafTreeUri(vaultMode)
+                                        safInspect = null
+                                        unlockedBundle = null
+                                        statusBanner = "Vault folder unlinked for this space."
+                                        scope.launch { refreshInspect() }
+                                    }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LinkOff,
+                                    contentDescription = "Unlink folder",
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Unlink",
+                                    fontFamily = LikkhoFontFamilies.Sans,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    color = colors.muted
+                                )
+                            }
+                        }
                     }
                 }
 

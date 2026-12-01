@@ -67,6 +67,20 @@ data class ImportedDocumentFile(
     val sizeBytes: Long
 )
 
+enum class SafLinkStatus {
+    NOT_SELECTED,
+    LINKED,
+    PERMISSION_REVOKED
+}
+
+data class SafFolderLinkState(
+    val status: SafLinkStatus,
+    val treeUri: Uri?,
+    val displayName: String,
+    val isSharedFromPrimary: Boolean = false,
+    val lastError: String? = null
+)
+
 /**
  * Isolated Dual-Vault Local Repository (Primary vs Covert Decoy Vault)
  *
@@ -1518,30 +1532,27 @@ class NativeVaultRepository(context: Context) {
         safPrefs.edit().putInt(KEY_DAYS_COUNTER_TARGET_DAYS, days.coerceIn(1, 36500)).apply()
     }
 
-    fun getSafTreeUri(mode: VaultMode): Uri? {
-        val primaryKey = KEY_SAF_TREE_URI
-        val decoyKey = KEY_SAF_DECOY_TREE_URI
-        val uriStr = if (mode == VaultMode.DECOY) {
-            safPrefs.getString(decoyKey, null) ?: safPrefs.getString(primaryKey, null)
-        } else {
-            safPrefs.getString(primaryKey, null)
-        }
-        return uriStr?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    private fun parseSafUri(raw: String?): Uri? {
+        return raw?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
     }
 
-    fun persistSafTreeUri(mode: VaultMode, treeUri: Uri) {
-        try {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            appContext.contentResolver.takePersistableUriPermission(treeUri, flags)
-        } catch (_: Exception) {
-            // Permission may already be persisted
-        }
+    fun hasPersistedSafPermission(treeUri: Uri): Boolean {
+        val target = treeUri.toString()
+        return runCatching {
+            appContext.contentResolver.persistedUriPermissions.any { perm ->
+                (perm.uri == treeUri || perm.uri.toString() == target) &&
+                    perm.isReadPermission &&
+                    perm.isWritePermission
+            }
+        }.getOrDefault(false)
+    }
+
+    fun hasExplicitSafTreeUri(mode: VaultMode): Boolean {
         val key = if (mode == VaultMode.DECOY) KEY_SAF_DECOY_TREE_URI else KEY_SAF_TREE_URI
-        safPrefs.edit().putString(key, treeUri.toString()).apply()
+        return !safPrefs.getString(key, null).isNullOrBlank()
     }
 
-    fun getSafFolderDisplayName(mode: VaultMode): String {
-        val treeUri = getSafTreeUri(mode) ?: return ""
+    private fun formatSafUriDisplayName(treeUri: Uri): String {
         return try {
             val docId = DocumentsContract.getTreeDocumentId(treeUri)
             val colon = docId.indexOf(':')
@@ -1554,6 +1565,106 @@ class NativeVaultRepository(context: Context) {
         } catch (_: Exception) {
             treeUri.lastPathSegment ?: "Selected Folder"
         }
+    }
+
+    fun getSafFolderLinkState(mode: VaultMode): SafFolderLinkState {
+        val explicitKey = if (mode == VaultMode.DECOY) KEY_SAF_DECOY_TREE_URI else KEY_SAF_TREE_URI
+        val explicitUri = parseSafUri(safPrefs.getString(explicitKey, null))
+        if (explicitUri != null) {
+            val granted = hasPersistedSafPermission(explicitUri)
+            return SafFolderLinkState(
+                status = if (granted) SafLinkStatus.LINKED else SafLinkStatus.PERMISSION_REVOKED,
+                treeUri = if (granted) explicitUri else null,
+                displayName = formatSafUriDisplayName(explicitUri),
+                isSharedFromPrimary = false
+            )
+        }
+
+        if (mode == VaultMode.DECOY) {
+            val fallbackUri = parseSafUri(safPrefs.getString(KEY_SAF_TREE_URI, null))
+            if (fallbackUri != null) {
+                val granted = hasPersistedSafPermission(fallbackUri)
+                return SafFolderLinkState(
+                    status = if (granted) SafLinkStatus.LINKED else SafLinkStatus.PERMISSION_REVOKED,
+                    treeUri = if (granted) fallbackUri else null,
+                    displayName = formatSafUriDisplayName(fallbackUri),
+                    isSharedFromPrimary = true
+                )
+            }
+        }
+
+        return SafFolderLinkState(
+            status = SafLinkStatus.NOT_SELECTED,
+            treeUri = null,
+            displayName = "",
+            isSharedFromPrimary = false
+        )
+    }
+
+    fun getSafTreeUri(mode: VaultMode): Uri? {
+        return getSafFolderLinkState(mode).treeUri
+    }
+
+    fun persistSafTreeUri(mode: VaultMode, treeUri: Uri): SafFolderLinkState {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        var grantError: String? = null
+        try {
+            appContext.contentResolver.takePersistableUriPermission(treeUri, flags)
+        } catch (err: Exception) {
+            grantError = err.message
+        }
+
+        if (!hasPersistedSafPermission(treeUri)) {
+            val currentState = getSafFolderLinkState(mode)
+            return currentState.copy(
+                lastError = grantError?.takeIf { it.isNotBlank() }
+                    ?: "Android did not grant persistent read/write access to this folder. Please select a folder inside Internal Storage (for example, Documents)."
+            )
+        }
+
+        val key = if (mode == VaultMode.DECOY) KEY_SAF_DECOY_TREE_URI else KEY_SAF_TREE_URI
+        val previousRaw = safPrefs.getString(key, null)
+        safPrefs.edit().putString(key, treeUri.toString()).apply()
+
+        if (!previousRaw.isNullOrBlank() && previousRaw != treeUri.toString()) {
+            val otherKey = if (mode == VaultMode.DECOY) KEY_SAF_TREE_URI else KEY_SAF_DECOY_TREE_URI
+            val otherRaw = safPrefs.getString(otherKey, null)
+            if (otherRaw != previousRaw) {
+                parseSafUri(previousRaw)?.let { oldUri ->
+                    runCatching {
+                        appContext.contentResolver.releasePersistableUriPermission(oldUri, flags)
+                    }
+                }
+            }
+        }
+
+        return getSafFolderLinkState(mode)
+    }
+
+    fun unlinkSafTreeUri(mode: VaultMode): SafFolderLinkState {
+        val key = if (mode == VaultMode.DECOY) KEY_SAF_DECOY_TREE_URI else KEY_SAF_TREE_URI
+        val previousRaw = safPrefs.getString(key, null)
+        safPrefs.edit().remove(key).apply()
+
+        if (!previousRaw.isNullOrBlank()) {
+            val otherKey = if (mode == VaultMode.DECOY) KEY_SAF_TREE_URI else KEY_SAF_DECOY_TREE_URI
+            val otherRaw = safPrefs.getString(otherKey, null)
+            if (otherRaw != previousRaw) {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                parseSafUri(previousRaw)?.let { oldUri ->
+                    runCatching {
+                        appContext.contentResolver.releasePersistableUriPermission(oldUri, flags)
+                    }
+                }
+            }
+        }
+
+        return getSafFolderLinkState(mode)
+    }
+
+    fun getSafFolderDisplayName(mode: VaultMode): String {
+        val state = getSafFolderLinkState(mode)
+        return if (state.treeUri != null) state.displayName else ""
     }
 
     // ==================== Clear All Data ====================

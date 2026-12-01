@@ -431,6 +431,7 @@ fun SettingsScreen(
                 repository = repository,
                 streamCryptoEngine = streamCryptoEngine,
                 onBundleRestored = onBundleRestored,
+                onSystemPickerStateChanged = onSystemPickerStateChanged,
                 onBack = { currentSubPage = SettingsSubPage.MAIN },
                 modifier = modifier
             )
@@ -445,6 +446,7 @@ fun SettingsScreen(
                     streamCryptoEngine = streamCryptoEngine,
                     mediaEngine = mediaEngine,
                     onRestoreSingleDiary = onRestoreSingleDiary,
+                    onSystemPickerStateChanged = onSystemPickerStateChanged,
                     onBack = { currentSubPage = SettingsSubPage.MAIN },
                     modifier = modifier
                 )

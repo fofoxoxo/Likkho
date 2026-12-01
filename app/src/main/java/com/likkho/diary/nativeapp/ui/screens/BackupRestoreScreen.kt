@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Save
@@ -42,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,10 +66,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.likkho.diary.nativeapp.crypto.InvalidEncryptionKeyException
 import com.likkho.diary.nativeapp.crypto.SafBackupInspectResult
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
+import com.likkho.diary.nativeapp.data.SafLinkStatus
 import com.likkho.diary.nativeapp.model.CustomFontItem
 import com.likkho.diary.nativeapp.model.DiaryLog
 import com.likkho.diary.nativeapp.model.MicRecordingSettings
@@ -116,17 +122,18 @@ fun BackupRestoreScreen(
     repository: NativeVaultRepository,
     streamCryptoEngine: StreamCryptoEngine,
     onBundleRestored: (VaultBackupBundle) -> Unit,
+    onSystemPickerStateChanged: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val vaultCfg = remember(vaultMode) { VaultConfig.forMode(vaultMode) }
 
-    var safTreeUri by remember(vaultMode) { mutableStateOf(repository.getSafTreeUri(vaultMode)) }
-    var safFolderLabel by remember(vaultMode) {
-        mutableStateOf(repository.getSafFolderDisplayName(vaultMode))
-    }
+    var safLinkState by remember(vaultMode) { mutableStateOf(repository.getSafFolderLinkState(vaultMode)) }
+    val safTreeUri = safLinkState.treeUri
+    val safFolderLabel = safLinkState.displayName
     var savedKeyHash by remember(vaultMode) {
         mutableStateOf(repository.getEncryptionKeyHintHash(vaultMode))
     }
@@ -164,14 +171,34 @@ fun BackupRestoreScreen(
     val isCoolingDown = cooldownSec > 0
 
     suspend fun refreshInspect() {
-        val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
-        safInspect = withContext(Dispatchers.IO) {
-            streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+        val freshState = repository.getSafFolderLinkState(vaultMode)
+        safLinkState = freshState
+        val uri = freshState.treeUri
+        safInspect = if (uri != null) {
+            withContext(Dispatchers.IO) {
+                streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+            }
+        } else {
+            null
         }
     }
 
     LaunchedEffect(vaultMode, safTreeUri) {
         refreshInspect()
+    }
+
+    DisposableEffect(lifecycleOwner, vaultMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                safLinkState = repository.getSafFolderLinkState(vaultMode)
+                scope.launch { refreshInspect() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onSystemPickerStateChanged(false)
+        }
     }
 
     LaunchedEffect(statusBanner) {
@@ -201,14 +228,21 @@ fun BackupRestoreScreen(
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { pickedUri: Uri? ->
+        onSystemPickerStateChanged(false)
         if (pickedUri != null) {
-            repository.persistSafTreeUri(vaultMode, pickedUri)
-            safTreeUri = repository.getSafTreeUri(vaultMode)
-            safFolderLabel = repository.getSafFolderDisplayName(vaultMode)
-            statusBanner = BackupStatusBanner(
-                type = BackupStatusType.SUCCESS,
-                text = "Backup folder selected: ${safFolderLabel.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}"
-            )
+            val updatedState = repository.persistSafTreeUri(vaultMode, pickedUri)
+            safLinkState = updatedState
+            if (!updatedState.lastError.isNullOrBlank()) {
+                statusBanner = BackupStatusBanner(
+                    type = BackupStatusType.ERROR,
+                    text = updatedState.lastError
+                )
+            } else if (updatedState.status == SafLinkStatus.LINKED) {
+                statusBanner = BackupStatusBanner(
+                    type = BackupStatusType.SUCCESS,
+                    text = "Backup folder linked: ${updatedState.displayName.ifEmpty { "Selected Folder" }}/${vaultCfg.safFolderName}"
+                )
+            }
             scope.launch { refreshInspect() }
         }
     }
@@ -235,7 +269,9 @@ fun BackupRestoreScreen(
         }
 
         scope.launch {
-            val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
+            val freshState = repository.getSafFolderLinkState(vaultMode)
+            safLinkState = freshState
+            val uri = freshState.treeUri
             val canRekeyExisting = uri != null && safInspect?.let { it.exists && it.formatVersion >= 3 } == true
 
             if (canRekeyExisting) {
@@ -284,10 +320,18 @@ fun BackupRestoreScreen(
                         BackupStatusBanner(BackupStatusType.ERROR, badKey.message ?: "Current key is incorrect.")
                     }
                 } catch (err: Throwable) {
-                    statusBanner = BackupStatusBanner(
-                        BackupStatusType.ERROR,
-                        err.message ?: "Unable to lock backup with Personal Key."
-                    )
+                    if (err is SecurityException || err.cause is SecurityException) {
+                        safLinkState = repository.getSafFolderLinkState(vaultMode)
+                        statusBanner = BackupStatusBanner(
+                            BackupStatusType.ERROR,
+                            "Folder access was revoked or unavailable. Please re-link your Backup Folder."
+                        )
+                    } else {
+                        statusBanner = BackupStatusBanner(
+                            BackupStatusType.ERROR,
+                            err.message ?: "Unable to lock backup with Personal Key."
+                        )
+                    }
                 } finally {
                     isLockingKey = false
                 }
@@ -334,11 +378,18 @@ fun BackupRestoreScreen(
                 )
                 return@launch
             }
-            val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
+            val freshState = repository.getSafFolderLinkState(vaultMode)
+            safLinkState = freshState
+            val uri = freshState.treeUri
             if (uri == null) {
+                safInspect = null
                 statusBanner = BackupStatusBanner(
                     BackupStatusType.ERROR,
-                    "Please choose a Backup Folder first."
+                    if (freshState.status == SafLinkStatus.PERMISSION_REVOKED) {
+                        "Backup folder access was revoked in system settings. Please re-link your Backup Folder."
+                    } else {
+                        "Please choose a Backup Folder first."
+                    }
                 )
                 return@launch
             }
@@ -458,10 +509,18 @@ fun BackupRestoreScreen(
                     )
                 }
             } catch (err: Throwable) {
-                statusBanner = BackupStatusBanner(
-                    BackupStatusType.ERROR,
-                    err.message ?: "Backup failed."
-                )
+                if (err is SecurityException || err.cause is SecurityException) {
+                    safLinkState = repository.getSafFolderLinkState(vaultMode)
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.ERROR,
+                        "Folder access was revoked or unavailable. Please re-link your Backup Folder."
+                    )
+                } else {
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.ERROR,
+                        err.message ?: "Backup failed."
+                    )
+                }
             } finally {
                 isBackingUp = false
             }
@@ -481,11 +540,18 @@ fun BackupRestoreScreen(
                 )
                 return@launch
             }
-            val uri = safTreeUri ?: repository.getSafTreeUri(vaultMode)
+            val freshState = repository.getSafFolderLinkState(vaultMode)
+            safLinkState = freshState
+            val uri = freshState.treeUri
             if (uri == null) {
+                safInspect = null
                 statusBanner = BackupStatusBanner(
                     BackupStatusType.ERROR,
-                    "Please choose a Backup Folder first."
+                    if (freshState.status == SafLinkStatus.PERMISSION_REVOKED) {
+                        "Backup folder access was revoked in system settings. Please re-link your Backup Folder."
+                    } else {
+                        "Please choose a Backup Folder first."
+                    }
                 )
                 return@launch
             }
@@ -585,10 +651,18 @@ fun BackupRestoreScreen(
                     )
                 }
             } catch (err: Throwable) {
-                statusBanner = BackupStatusBanner(
-                    BackupStatusType.ERROR,
-                    err.message ?: "Failed to restore backup."
-                )
+                if (err is SecurityException || err.cause is SecurityException) {
+                    safLinkState = repository.getSafFolderLinkState(vaultMode)
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.ERROR,
+                        "Folder access was revoked or unavailable. Please re-link your Backup Folder."
+                    )
+                } else {
+                    statusBanner = BackupStatusBanner(
+                        BackupStatusType.ERROR,
+                        err.message ?: "Failed to restore backup."
+                    )
+                }
             } finally {
                 isRestoring = false
             }
@@ -705,28 +779,55 @@ fun BackupRestoreScreen(
                             color = colors.text
                         )
                     }
-                    if (safTreeUri != null) {
-                        Text(
-                            text = "✓ Linked",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            color = colors.emerald
-                        )
+                    when (safLinkState.status) {
+                        SafLinkStatus.LINKED -> {
+                            Text(
+                                text = "✓ Linked",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = colors.emerald
+                            )
+                        }
+                        SafLinkStatus.PERMISSION_REVOKED -> {
+                            Text(
+                                text = "Access Revoked",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = colors.crimson
+                            )
+                        }
+                        SafLinkStatus.NOT_SELECTED -> {
+                            Text(
+                                text = "Not Linked",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = colors.muted
+                            )
+                        }
                     }
                 }
 
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
                 Text(
-                    text = if (safTreeUri != null) {
-                        "Location: ${safFolderLabel.ifEmpty { "Selected Storage" }}/${vaultCfg.safFolderName}/${vaultCfg.dbFilename}"
-                    } else {
-                        "Choose a device folder to save encrypted vault backups (${vaultCfg.safFolderName}/${vaultCfg.dbFilename})."
+                    text = when (safLinkState.status) {
+                        SafLinkStatus.LINKED -> {
+                            val sharedHint = if (safLinkState.isSharedFromPrimary) " (Shared)" else ""
+                            "Location: ${safFolderLabel.ifEmpty { "Selected Storage" }}/${vaultCfg.safFolderName}/${vaultCfg.dbFilename}$sharedHint"
+                        }
+                        SafLinkStatus.PERMISSION_REVOKED -> {
+                            "Folder access for \"${safFolderLabel.ifEmpty { "previous folder" }}\" was revoked in system settings. Re-link a folder to continue backing up or restoring."
+                        }
+                        SafLinkStatus.NOT_SELECTED -> {
+                            "Choose a device folder to save encrypted vault backups (${vaultCfg.safFolderName}/${vaultCfg.dbFilename})."
+                        }
                     },
                     fontFamily = LikkhoFontFamilies.Mono,
                     fontSize = 11.sp,
-                    color = colors.muted
+                    color = if (safLinkState.status == SafLinkStatus.PERMISSION_REVOKED) colors.crimson else colors.muted
                 )
 
                 if (backupMeta.exists && backupMeta.lastBackupAt != null) {
@@ -743,29 +844,89 @@ fun BackupRestoreScreen(
                 }
 
                 Row(
-                    modifier = Modifier
-                        .height(40.dp)
-                        .alpha(if (isBusy) 0.5f else 1f)
-                        .background(colors.surface)
-                        .border(1.dp, colors.border)
-                        .clickable(enabled = !isBusy) { folderPickerLauncher.launch(null) }
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.FolderOpen,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = if (safTreeUri != null) "Change Backup Folder" else "Choose Backup Folder",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        color = colors.text
-                    )
+                    Row(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .alpha(if (isBusy) 0.5f else 1f)
+                            .background(colors.surface)
+                            .border(
+                                1.dp,
+                                if (safLinkState.status == SafLinkStatus.PERMISSION_REVOKED) colors.crimson else colors.border
+                            )
+                            .clickable(enabled = !isBusy) {
+                                onSystemPickerStateChanged(true)
+                                try {
+                                    folderPickerLauncher.launch(null)
+                                } catch (_: Exception) {
+                                    onSystemPickerStateChanged(false)
+                                    statusBanner = BackupStatusBanner(
+                                        BackupStatusType.ERROR,
+                                        "Unable to open folder picker on this device."
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when (safLinkState.status) {
+                                SafLinkStatus.LINKED -> "Change Backup Folder"
+                                SafLinkStatus.PERMISSION_REVOKED -> "Re-link Backup Folder"
+                                SafLinkStatus.NOT_SELECTED -> "Choose Backup Folder"
+                            },
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = colors.text
+                        )
+                    }
+
+                    if (repository.hasExplicitSafTreeUri(vaultMode)) {
+                        Row(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .alpha(if (isBusy) 0.5f else 1f)
+                                .background(colors.surface)
+                                .border(1.dp, colors.border)
+                                .clickable(enabled = !isBusy) {
+                                    safLinkState = repository.unlinkSafTreeUri(vaultMode)
+                                    safInspect = null
+                                    statusBanner = BackupStatusBanner(
+                                        BackupStatusType.SUCCESS,
+                                        "Backup folder unlinked for this space."
+                                    )
+                                    scope.launch { refreshInspect() }
+                                }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LinkOff,
+                                contentDescription = "Unlink folder",
+                                tint = colors.muted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Unlink",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = colors.muted
+                            )
+                        }
+                    }
                 }
             }
 
