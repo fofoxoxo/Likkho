@@ -3,9 +3,15 @@ package com.likkho.diary.nativeapp.ui.screens
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.ColorDrawable
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.VideoView
+import android.os.Build
+import android.view.Surface
+import android.view.TextureView
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,13 +22,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,7 +81,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -96,6 +107,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +120,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.exifinterface.media.ExifInterface
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.model.SecretMediaType
@@ -701,6 +714,79 @@ fun SecretMediaVaultScreen(
         )
     }
 
+    val activeItemDialogs: @Composable () -> Unit = {
+        // Rename Media Dialog
+        renamingItem?.let { target ->
+            SecretMediaRenameDialog(
+                initialTitle = target.title,
+                onDismiss = { renamingItem = null },
+                onConfirmRename = { nextTitle ->
+                    val updated = target.copy(
+                        title = nextTitle,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    renamingItem = null
+                    scope.launch {
+                        val refreshed = withContext(Dispatchers.IO) {
+                            repository.upsertSecretMediaItem(VaultMode.DECOY, updated)
+                        }
+                        onItemsUpdated(refreshed)
+                        if (viewingPhotoItem?.id == updated.id) viewingPhotoItem = updated
+                        if (playingVideoItem?.id == updated.id) playingVideoItem = updated
+                        feedbackBanner = "Renamed to \"$nextTitle\"."
+                    }
+                }
+            )
+        }
+
+        // Delete Confirmation Dialog
+        pendingDeleteItem?.let { target ->
+            LikkhoHairlineDialog(
+                onDismissRequest = { pendingDeleteItem = null },
+                title = "Delete from Media Vault?",
+                leadingIcon = Icons.Outlined.WarningAmber,
+                leadingIconTint = colors.crimson,
+                borderColor = colors.crimson,
+                titleColor = colors.crimson,
+                maxWidth = 390.dp,
+                footer = {
+                    LikkhoDialogOutlineButton(
+                        text = "Cancel",
+                        onClick = { pendingDeleteItem = null }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LikkhoDialogPrimaryButton(
+                        text = "Delete",
+                        bgColor = colors.crimson,
+                        leadingIcon = Icons.Outlined.DeleteOutline,
+                        onClick = {
+                            val toRemove = target
+                            pendingDeleteItem = null
+                            if (activeAudioId == toRemove.id) stopInlineAudio()
+                            if (viewingPhotoItem?.id == toRemove.id) viewingPhotoItem = null
+                            if (playingVideoItem?.id == toRemove.id) playingVideoItem = null
+                            scope.launch {
+                                val remaining = withContext(Dispatchers.IO) {
+                                    repository.deleteSecretMediaItem(VaultMode.DECOY, toRemove.id, pruneFiles = true)
+                                }
+                                onItemsUpdated(remaining)
+                                feedbackBanner = "Removed \"${toRemove.title}\" from private vault."
+                            }
+                        }
+                    )
+                }
+            ) {
+                Text(
+                    text = "Permanently delete \"${target.title}\" and its cached thumbnail from Likkho's private vault? Any copy in your system gallery remains untouched.",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = colors.text
+                )
+            }
+        }
+    }
+
     // Full-Screen Photo Viewer
     viewingPhotoItem?.let { currentPhoto ->
         val photoFile = currentPhoto.fileId?.let {
@@ -721,7 +807,8 @@ fun SecretMediaVaultScreen(
             onTogglePin = { togglePin(currentPhoto) },
             onRename = { renamingItem = currentPhoto },
             onDelete = { pendingDeleteItem = currentPhoto },
-            onDismiss = { viewingPhotoItem = null }
+            onDismiss = { viewingPhotoItem = null },
+            overlayDialog = activeItemDialogs
         )
     }
 
@@ -736,79 +823,13 @@ fun SecretMediaVaultScreen(
             onTogglePin = { togglePin(currentVideo) },
             onRename = { renamingItem = currentVideo },
             onDelete = { pendingDeleteItem = currentVideo },
-            onDismiss = { playingVideoItem = null }
+            onDismiss = { playingVideoItem = null },
+            overlayDialog = activeItemDialogs
         )
     }
 
-    // Rename Media Dialog
-    renamingItem?.let { target ->
-        SecretMediaRenameDialog(
-            initialTitle = target.title,
-            onDismiss = { renamingItem = null },
-            onConfirmRename = { nextTitle ->
-                val updated = target.copy(
-                    title = nextTitle,
-                    updatedAt = System.currentTimeMillis()
-                )
-                renamingItem = null
-                scope.launch {
-                    val refreshed = withContext(Dispatchers.IO) {
-                        repository.upsertSecretMediaItem(VaultMode.DECOY, updated)
-                    }
-                    onItemsUpdated(refreshed)
-                    if (viewingPhotoItem?.id == updated.id) viewingPhotoItem = updated
-                    if (playingVideoItem?.id == updated.id) playingVideoItem = updated
-                    feedbackBanner = "Renamed to \"$nextTitle\"."
-                }
-            }
-        )
-    }
-
-    // Delete Confirmation Dialog
-    pendingDeleteItem?.let { target ->
-        LikkhoHairlineDialog(
-            onDismissRequest = { pendingDeleteItem = null },
-            title = "Delete from Media Vault?",
-            leadingIcon = Icons.Outlined.WarningAmber,
-            leadingIconTint = colors.crimson,
-            borderColor = colors.crimson,
-            titleColor = colors.crimson,
-            maxWidth = 390.dp,
-            footer = {
-                LikkhoDialogOutlineButton(
-                    text = "Cancel",
-                    onClick = { pendingDeleteItem = null }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                LikkhoDialogPrimaryButton(
-                    text = "Delete",
-                    bgColor = colors.crimson,
-                    leadingIcon = Icons.Outlined.DeleteOutline,
-                    onClick = {
-                        val toRemove = target
-                        pendingDeleteItem = null
-                        if (activeAudioId == toRemove.id) stopInlineAudio()
-                        if (viewingPhotoItem?.id == toRemove.id) viewingPhotoItem = null
-                        if (playingVideoItem?.id == toRemove.id) playingVideoItem = null
-                        scope.launch {
-                            val remaining = withContext(Dispatchers.IO) {
-                                repository.deleteSecretMediaItem(VaultMode.DECOY, toRemove.id, pruneFiles = true)
-                            }
-                            onItemsUpdated(remaining)
-                            feedbackBanner = "Removed \"${toRemove.title}\" from private vault."
-                        }
-                    }
-                )
-            }
-        ) {
-            Text(
-                text = "Permanently delete \"${target.title}\" and its cached thumbnail from Likkho's private vault? Any copy in your system gallery remains untouched.",
-                fontFamily = LikkhoFontFamilies.Sans,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                color = colors.text
-            )
-        }
+    if (viewingPhotoItem == null && playingVideoItem == null) {
+        activeItemDialogs()
     }
 }
 
@@ -1132,7 +1153,8 @@ private fun SecretFullScreenPhotoViewer(
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    overlayDialog: @Composable () -> Unit = {}
 ) {
     val colors = LikkhoTheme.colors
     var bitmap by remember(file?.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
@@ -1166,13 +1188,23 @@ private fun SecretFullScreenPhotoViewer(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF0A0D10))
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            val win = (dialogView.parent as? DialogWindowProvider)?.window
+            win?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.parseColor("#FF0A0D10")))
+            win?.setDimAmount(0f)
+            @Suppress("DEPRECATION")
+            win?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0D10))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
             // Canvas
             Box(
                 modifier = Modifier
@@ -1402,6 +1434,10 @@ private fun SecretFullScreenPhotoViewer(
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 )
             }
+            }
+
+            // Render active Rename / Delete dialog inside this Dialog window above the viewer
+            overlayDialog()
         }
     }
 }
@@ -1413,33 +1449,108 @@ private fun SecretFullScreenVideoPlayer(
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    overlayDialog: @Composable () -> Unit = {}
 ) {
     val colors = LikkhoTheme.colors
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember(item.id) { mutableStateOf(false) }
-    var isMuted by remember(item.id) { mutableStateOf(false) }
-    var durationMs by remember(item.id) { mutableLongStateOf(item.durationMs) }
-    var positionMs by remember(item.id) { mutableLongStateOf(0L) }
-    var showOverlay by remember(item.id) { mutableStateOf(true) }
-    var videoError by remember(item.id) { mutableStateOf<String?>(null) }
+    val videoKey = "${item.id}:${file?.absolutePath.orEmpty()}"
+    var mediaPlayerRef by remember(videoKey) { mutableStateOf<MediaPlayer?>(null) }
+    var activeSurface by remember(videoKey) { mutableStateOf<Surface?>(null) }
+    var isPrepared by remember(videoKey) { mutableStateOf(false) }
+    var isPlaying by remember(videoKey) { mutableStateOf(false) }
+    var isMuted by remember(videoKey) { mutableStateOf(false) }
+    var durationMs by remember(videoKey) { mutableLongStateOf(item.durationMs.coerceAtLeast(0L)) }
+    var positionMs by remember(videoKey) { mutableLongStateOf(0L) }
+    var videoWidth by remember(videoKey) { mutableIntStateOf(0) }
+    var videoHeight by remember(videoKey) { mutableIntStateOf(0) }
+    var showOverlay by remember(videoKey) { mutableStateOf(true) }
+    var videoError by remember(videoKey) { mutableStateOf<String?>(null) }
 
-    DisposableEffect(item.id) {
+    val overlayInteraction = remember { MutableInteractionSource() }
+    val chromeInteraction = remember { MutableInteractionSource() }
+
+    DisposableEffect(videoKey) {
+        val targetFile = file
+        val mp = if (targetFile != null && targetFile.exists()) MediaPlayer() else null
+        mediaPlayerRef = mp
+        if (mp != null && targetFile != null) {
+            runCatching {
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                mp.setDataSource(targetFile.absolutePath)
+                activeSurface?.let { surf ->
+                    if (surf.isValid) mp.setSurface(surf)
+                }
+                mp.setOnVideoSizeChangedListener { _, w, h ->
+                    if (w > 0 && h > 0) {
+                        videoWidth = w
+                        videoHeight = h
+                    }
+                }
+                mp.setOnPreparedListener { player ->
+                    isPrepared = true
+                    runCatching {
+                        if (player.videoWidth > 0 && player.videoHeight > 0) {
+                            videoWidth = player.videoWidth
+                            videoHeight = player.videoHeight
+                        }
+                        player.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f)
+                        val dur = player.duration.toLong()
+                        if (dur > 0L) durationMs = dur
+                        activeSurface?.let { surf ->
+                            if (surf.isValid) player.setSurface(surf)
+                        }
+                        player.start()
+                        isPlaying = true
+                    }
+                }
+                mp.setOnCompletionListener {
+                    isPlaying = false
+                    positionMs = durationMs
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    videoError = "Unable to play this video format."
+                    isPlaying = false
+                    isPrepared = false
+                    true
+                }
+                mp.prepareAsync()
+            }.onFailure { err ->
+                videoError = err.message?.takeIf { it.isNotBlank() } ?: "Unable to open video file."
+                isPrepared = false
+                isPlaying = false
+            }
+        }
+
         onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
+            val activePlayer = mediaPlayerRef
             mediaPlayerRef = null
-            videoViewRef = null
+            isPlaying = false
+            isPrepared = false
+            if (activePlayer != null) {
+                runCatching { activePlayer.setSurface(null) }
+                runCatching { if (activePlayer.isPlaying) activePlayer.stop() }
+                runCatching { activePlayer.reset() }
+                runCatching { activePlayer.release() }
+            }
+            val surf = activeSurface
+            activeSurface = null
+            runCatching { surf?.release() }
         }
     }
 
-    LaunchedEffect(item.id, isPlaying) {
-        while (isActive && isPlaying) {
-            videoViewRef?.let { vv ->
+    LaunchedEffect(videoKey, isPlaying, isPrepared) {
+        while (isActive && isPlaying && isPrepared) {
+            mediaPlayerRef?.let { mp ->
                 runCatching {
-                    positionMs = vv.currentPosition.toLong().coerceAtLeast(0L)
+                    positionMs = mp.currentPosition.toLong().coerceAtLeast(0L)
                     if (durationMs <= 0L) {
-                        durationMs = vv.duration.toLong().coerceAtLeast(0L)
+                        val dur = mp.duration.toLong()
+                        if (dur > 0L) durationMs = dur
                     }
                 }
             }
@@ -1447,14 +1558,29 @@ private fun SecretFullScreenVideoPlayer(
         }
     }
 
-    fun togglePlayPause() {
-        val vv = videoViewRef ?: return
+    fun seekVideoTo(targetMs: Long) {
+        val mp = mediaPlayerRef ?: return
+        if (!isPrepared) return
+        val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+        positionMs = clamped
         runCatching {
-            if (vv.isPlaying) {
-                vv.pause()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
+            } else {
+                mp.seekTo(clamped.toInt())
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        val mp = mediaPlayerRef ?: return
+        if (!isPrepared) return
+        runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
                 isPlaying = false
             } else {
-                vv.start()
+                mp.start()
                 isPlaying = true
             }
         }
@@ -1475,239 +1601,300 @@ private fun SecretFullScreenVideoPlayer(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .clickable { showOverlay = !showOverlay }
-        ) {
-            if (file == null || !file.exists()) {
-                Text(
-                    text = "Video file is missing from private vault.",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 13.sp,
-                    color = Color(0xFF9AA0A6),
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            } else {
-                AndroidView(
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            videoViewRef = this
-                            setVideoPath(file.absolutePath)
-                            setOnPreparedListener { mp ->
-                                mediaPlayerRef = mp
-                                runCatching {
-                                    mp.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f)
-                                    durationMs = mp.duration.toLong().coerceAtLeast(item.durationMs)
-                                }
-                                start()
-                                isPlaying = true
-                            }
-                            setOnCompletionListener {
-                                isPlaying = false
-                                positionMs = durationMs
-                            }
-                            setOnErrorListener { _, _, _ ->
-                                videoError = "Unable to play this video format."
-                                isPlaying = false
-                                true
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .align(Alignment.Center)
-                )
-            }
+        val dialogView = LocalView.current
+        SideEffect {
+            val win = (dialogView.parent as? DialogWindowProvider)?.window
+            win?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
+            win?.setDimAmount(0f)
+            @Suppress("DEPRECATION")
+            win?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
 
-            if (videoError != null) {
-                Text(
-                    text = videoError.orEmpty(),
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 13.sp,
-                    color = colors.crimson,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .background(Color(0xDD101418))
-                        .border(LikkhoHairlineBorder, colors.crimson, RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .clickable(
+                        interactionSource = overlayInteraction,
+                        indication = null
+                    ) { showOverlay = !showOverlay }
+            ) {
+                if (file == null || !file.exists()) {
+                    Text(
+                        text = "Video file is missing from private vault.",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 13.sp,
+                        color = Color(0xFF9AA0A6),
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                } else {
+                    key(videoKey) {
+                        BoxWithConstraints(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val ratio = if (videoWidth > 0 && videoHeight > 0) {
+                                (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.1f, 10f)
+                            } else {
+                                16f / 9f
+                            }
+                            val containerRatio = if (maxHeight.value > 0f) {
+                                maxWidth.value / maxHeight.value
+                            } else {
+                                1f
+                            }
+                            val videoModifier = if (ratio > containerRatio) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(ratio)
+                            } else {
+                                Modifier
+                                    .fillMaxHeight()
+                                    .aspectRatio(ratio)
+                            }
 
-            if (showOverlay) {
-                // Top Player Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(Color(0xD9101418))
-                        .border(LikkhoHairlineBorder, Color(0xFF2B3138), RectangleShape)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .background(Color(0xFF1A1F24))
-                            .border(LikkhoHairlineBorder, Color(0xFF3A4047), RectangleShape)
-                            .clickable { onDismiss() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Close player",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                            AndroidView(
+                                factory = { ctx ->
+                                    TextureView(ctx).apply {
+                                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                            override fun onSurfaceTextureAvailable(
+                                                st: SurfaceTexture,
+                                                width: Int,
+                                                height: Int
+                                            ) {
+                                                val surf = Surface(st)
+                                                activeSurface?.let { old -> runCatching { old.release() } }
+                                                activeSurface = surf
+                                                runCatching { mediaPlayerRef?.setSurface(surf) }
+                                            }
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.title.ifBlank { "Private Video" },
-                            fontFamily = LikkhoFontFamilies.Serif,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (item.fileSizeBytes > 0L) {
-                            Text(
-                                text = formatSecretMediaSize(item.fileSizeBytes),
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontSize = 10.sp,
-                                color = Color(0xFF9AA0A6)
+                                            override fun onSurfaceTextureSizeChanged(
+                                                st: SurfaceTexture,
+                                                width: Int,
+                                                height: Int
+                                            ) = Unit
+
+                                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                                runCatching { mediaPlayerRef?.setSurface(null) }
+                                                activeSurface?.let { old -> runCatching { old.release() } }
+                                                activeSurface = null
+                                                return true
+                                            }
+
+                                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                        }
+                                    }
+                                },
+                                modifier = videoModifier
                             )
                         }
                     }
 
-                    ViewerIconAction(
-                        icon = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute" else "Mute",
-                        tint = if (isMuted) colors.crimson else Color.White,
-                        onClick = { toggleMute() }
-                    )
-                    ViewerIconAction(
-                        icon = Icons.Outlined.PushPin,
-                        contentDescription = "Pin",
-                        tint = if (item.pinned) colors.accent else Color.White,
-                        onClick = onTogglePin
-                    )
-                    ViewerIconAction(
-                        icon = Icons.Outlined.Edit,
-                        contentDescription = "Rename",
-                        tint = Color.White,
-                        onClick = onRename
-                    )
-                    ViewerIconAction(
-                        icon = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Delete",
-                        tint = colors.crimson,
-                        onClick = onDelete
+                    if (!isPrepared && videoError == null) {
+                        CircularProgressIndicator(
+                            color = colors.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .align(Alignment.Center)
+                        )
+                    }
+                }
+
+                if (videoError != null) {
+                    Text(
+                        text = videoError.orEmpty(),
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 13.sp,
+                        color = colors.crimson,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .background(Color(0xDD101418))
+                            .border(LikkhoHairlineBorder, colors.crimson, RectangleShape)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }
 
-                // Bottom Scrub & Playback Bar
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .background(Color(0xD9101418))
-                        .border(LikkhoHairlineBorder, Color(0xFF2B3138), RectangleShape)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val safeMax = durationMs.coerceAtLeast(1L)
-                    Slider(
-                        value = positionMs.coerceIn(0L, safeMax).toFloat(),
-                        onValueChange = { target ->
-                            val targetMs = target.toLong()
-                            positionMs = targetMs
-                            runCatching { videoViewRef?.seekTo(targetMs.toInt()) }
-                        },
-                        valueRange = 0f..safeMax.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.accent,
-                            activeTrackColor = colors.accent,
-                            inactiveTrackColor = Color(0xFF3A4047)
-                        ),
+                if (showOverlay) {
+                    // Top Player Bar
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(26.dp)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
+                            .align(Alignment.TopCenter)
+                            .clickable(
+                                interactionSource = chromeInteraction,
+                                indication = null
+                            ) {}
+                            .background(Color(0xD9101418))
+                            .border(LikkhoHairlineBorder, Color(0xFF2B3138), RectangleShape)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(Color(0xFF1A1F24))
+                                .border(LikkhoHairlineBorder, Color(0xFF3A4047), RectangleShape)
+                                .clickable { onDismiss() },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .background(colors.accent)
-                                    .clickable { togglePlayPause() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                    contentDescription = if (isPlaying) "Pause" else "Play",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Text(
-                                text = "-10s",
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontSize = 11.sp,
-                                color = Color.White,
-                                modifier = Modifier
-                                    .background(Color(0xFF1A1F24))
-                                    .border(LikkhoHairlineBorder, Color(0xFF3A4047), RectangleShape)
-                                    .clickable {
-                                        val nextPos = (positionMs - 10_000L).coerceAtLeast(0L)
-                                        positionMs = nextPos
-                                        runCatching { videoViewRef?.seekTo(nextPos.toInt()) }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            )
-                            Text(
-                                text = "+10s",
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontSize = 11.sp,
-                                color = Color.White,
-                                modifier = Modifier
-                                    .background(Color(0xFF1A1F24))
-                                    .border(LikkhoHairlineBorder, Color(0xFF3A4047), RectangleShape)
-                                    .clickable {
-                                        val nextPos = (positionMs + 10_000L).coerceAtMost(safeMax)
-                                        positionMs = nextPos
-                                        runCatching { videoViewRef?.seekTo(nextPos.toInt()) }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Close player",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
-                        Text(
-                            text = "${formatMillisMmSs(positionMs)} / ${formatMillisMmSs(durationMs)}",
-                            style = TextStyle(
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title.ifBlank { "Private Video" },
+                                fontFamily = LikkhoFontFamilies.Serif,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
                                 color = Color.White,
-                                fontFeatureSettings = "tnum"
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (item.fileSizeBytes > 0L) {
+                                Text(
+                                    text = formatSecretMediaSize(item.fileSizeBytes),
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF9AA0A6)
+                                )
+                            }
+                        }
+
+                        ViewerIconAction(
+                            icon = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = if (isMuted) colors.crimson else Color.White,
+                            onClick = { toggleMute() }
                         )
+                        ViewerIconAction(
+                            icon = Icons.Outlined.PushPin,
+                            contentDescription = "Pin",
+                            tint = if (item.pinned) colors.accent else Color.White,
+                            onClick = onTogglePin
+                        )
+                        ViewerIconAction(
+                            icon = Icons.Outlined.Edit,
+                            contentDescription = "Rename",
+                            tint = Color.White,
+                            onClick = onRename
+                        )
+                        ViewerIconAction(
+                            icon = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete",
+                            tint = colors.crimson,
+                            onClick = onDelete
+                        )
+                    }
+
+                    // Bottom Scrub & Playback Bar
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .clickable(
+                                interactionSource = chromeInteraction,
+                                indication = null
+                            ) {}
+                            .background(Color(0xD9101418))
+                            .border(LikkhoHairlineBorder, Color(0xFF2B3138), RectangleShape)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val safeMax = durationMs.coerceAtLeast(1L)
+                        Slider(
+                            value = positionMs.coerceIn(0L, safeMax).toFloat(),
+                            onValueChange = { target ->
+                                seekVideoTo(target.toLong())
+                            },
+                            valueRange = 0f..safeMax.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = Color(0xFF3A4047)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(26.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .background(colors.accent)
+                                        .clickable { togglePlayPause() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "-10s",
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 11.sp,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .background(Color(0xFF1A1F24))
+                                        .border(LikkhoHairlineBorder, Color(0xFF3A4047), RectangleShape)
+                                        .clickable {
+                                            seekVideoTo((positionMs - 10_000L).coerceAtLeast(0L))
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                                Text(
+                                    text = "+10s",
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 11.sp,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .background(Color(0xFF1A1F24))
+                                        .border(LikkhoHairlineBorder, Color(0xFF3A4047), RectangleShape)
+                                        .clickable {
+                                            seekVideoTo((positionMs + 10_000L).coerceAtMost(safeMax))
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            Text(
+                                text = "${formatMillisMmSs(positionMs)} / ${formatMillisMmSs(durationMs)}",
+                                style = TextStyle(
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            )
+                        }
                     }
                 }
             }
+
+            // Render active Rename / Delete dialog inside this Dialog window above the video player
+            overlayDialog()
         }
     }
 }
