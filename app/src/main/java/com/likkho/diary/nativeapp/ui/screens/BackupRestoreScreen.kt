@@ -137,6 +137,9 @@ fun BackupRestoreScreen(
     var savedKeyHash by remember(vaultMode) {
         mutableStateOf(repository.getEncryptionKeyHintHash(vaultMode))
     }
+    var usePersonalKeyMode by remember(vaultMode) {
+        mutableStateOf(!repository.getEncryptionKeyHintHash(vaultMode).isNullOrBlank())
+    }
     var backupMeta by remember(vaultMode) {
         mutableStateOf(repository.loadBackupMetadata(vaultMode))
     }
@@ -340,6 +343,7 @@ fun BackupRestoreScreen(
                     repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
                 }
                 savedKeyHash = hash
+                usePersonalKeyMode = true
                 backupPassphrase = trimmedNew
                 newKey = ""
                 confirmKey = ""
@@ -357,12 +361,26 @@ fun BackupRestoreScreen(
                 repository.clearEncryptionKeyPassphrase(vaultMode)
             }
             savedKeyHash = null
+            usePersonalKeyMode = false
             backupPassphrase = ""
+            currentPersonalKeyForRekey = ""
+            newKey = ""
+            confirmKey = ""
+            showPostBackupKeyPrompt = false
             statusBanner = BackupStatusBanner(
                 BackupStatusType.SUCCESS,
-                "App-Managed Encryption selected for future backups."
+                "Switched to App-Managed Backup mode."
             )
         }
+    }
+
+    fun handleSwitchToPersonalKeyMode() {
+        usePersonalKeyMode = true
+        showPostBackupKeyPrompt = false
+        statusBanner = BackupStatusBanner(
+            BackupStatusType.SUCCESS,
+            "Switched to Personal Key mode. Enter or set your encryption key."
+        )
     }
 
     fun handleStartBackup(forceAppManaged: Boolean = false) {
@@ -394,11 +412,16 @@ fun BackupRestoreScreen(
                 return@launch
             }
 
-            val effectiveKey = if (forceAppManaged) "" else backupPassphrase.trim()
-            if (!forceAppManaged && hasPersonalKeySaved && effectiveKey.isEmpty()) {
+            val useKeyForThisBackup = !forceAppManaged && usePersonalKeyMode
+            val effectiveKey = if (useKeyForThisBackup) backupPassphrase.trim() else ""
+            if (useKeyForThisBackup && effectiveKey.length < 4) {
                 statusBanner = BackupStatusBanner(
                     BackupStatusType.ERROR,
-                    "Enter your Personal Encryption Key (or switch to App-Managed Backup)."
+                    if (hasPersonalKeySaved) {
+                        "Enter your Personal Encryption Key (or switch to App-Managed)."
+                    } else {
+                        "Enter a Personal Encryption Key (minimum 4 characters) or set one below."
+                    }
                 )
                 return@launch
             }
@@ -484,13 +507,15 @@ fun BackupRestoreScreen(
                         repository.getEncryptionKeyHintHash(vaultMode)
                             ?: repository.setEncryptionKeyPassphrase(vaultMode, effectiveKey)
                     }
+                    usePersonalKeyMode = true
                     showPostBackupKeyPrompt = false
                 } else {
-                    if (forceAppManaged) {
+                    if (forceAppManaged || !usePersonalKeyMode) {
                         withContext(Dispatchers.IO) { repository.clearEncryptionKeyPassphrase(vaultMode) }
                         savedKeyHash = null
+                        usePersonalKeyMode = false
                     }
-                    showPostBackupKeyPrompt = true
+                    showPostBackupKeyPrompt = false
                 }
                 backupMeta = withContext(Dispatchers.IO) { repository.loadBackupMetadata(vaultMode) }
                 refreshInspect()
@@ -610,6 +635,7 @@ fun BackupRestoreScreen(
                 }
 
                 savedKeyHash = withContext(Dispatchers.IO) { repository.getEncryptionKeyHintHash(vaultMode) }
+                usePersonalKeyMode = !savedKeyHash.isNullOrBlank()
                 backupMeta = withContext(Dispatchers.IO) { repository.loadBackupMetadata(vaultMode) }
                 refreshInspect()
                 onBundleRestored(restoredBundle)
@@ -930,12 +956,12 @@ fun BackupRestoreScreen(
                 }
             }
 
-            // 2. Hybrid Encryption Info & Post-Backup Key Upgrade Banner
+            // 2. Active Encryption Protection Info
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.surface)
-                    .border(1.dp, if (showPostBackupKeyPrompt) colors.emerald else colors.border)
+                    .border(1.dp, if (usePersonalKeyMode && showPostBackupKeyPrompt) colors.emerald else colors.border)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -946,11 +972,11 @@ fun BackupRestoreScreen(
                     Icon(
                         imageVector = Icons.Outlined.Shield,
                         contentDescription = null,
-                        tint = if (showPostBackupKeyPrompt) colors.emerald else colors.accent,
+                        tint = if (usePersonalKeyMode) colors.accent else colors.emerald,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Hybrid Encryption Protection",
+                        text = if (usePersonalKeyMode) "Personal Key Protection" else "App-Managed Protection",
                         fontFamily = LikkhoFontFamilies.Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,
@@ -959,28 +985,31 @@ fun BackupRestoreScreen(
                 }
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-                Text(
-                    text = "• App-Managed (Default): 1-tap backup encrypted with AES-256-GCM. Other apps & file managers only see unreadable binary data, while Likkho restores it automatically without needing a password.",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = colors.text
-                )
-                Text(
-                    text = "• Personal Encryption Key (Optional Lock): Adds zero-knowledge protection—not even Likkho can decrypt the file without your key. You can lock any existing backup with a Personal Key right after creating it, without re-uploading media.",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = colors.muted
-                )
-                if (existingBackupIsAppManagedV3) {
+                if (usePersonalKeyMode) {
                     Text(
-                        text = "Current backup on disk uses App-Managed protection. Add a Personal Key below whenever you want extra password-only locking.",
+                        text = "• Personal Encryption Key: Adds zero-knowledge protection—not even Likkho can decrypt the backup without your key. Keep your key safe; forgotten keys cannot be recovered.",
                         fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = colors.emerald
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = colors.text
+                    )
+                    if (existingBackupIsAppManagedV3) {
+                        Text(
+                            text = "Current backup on disk uses App-Managed protection. You can lock it with a Personal Key below without re-uploading media.",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = colors.emerald
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "• App-Managed (1-Tap): Backup is encrypted with AES-256-GCM. Other apps & file managers only see unreadable binary data, while Likkho restores it automatically without needing a password.",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = colors.text
                     )
                 }
             }
@@ -1018,10 +1047,10 @@ fun BackupRestoreScreen(
                         )
                     }
                     Text(
-                        text = if (hasPersonalKeySaved) "Personal Key Mode" else "App-Managed Mode",
+                        text = if (usePersonalKeyMode) "Personal Key Mode" else "App-Managed Mode",
                         fontFamily = LikkhoFontFamilies.Mono,
                         fontSize = 10.sp,
-                        color = if (hasPersonalKeySaved) colors.accent else colors.emerald
+                        color = if (usePersonalKeyMode) colors.accent else colors.emerald
                     )
                 }
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -1038,12 +1067,12 @@ fun BackupRestoreScreen(
                     color = colors.muted
                 )
 
-                if (hasPersonalKeySaved) {
+                if (usePersonalKeyMode) {
                     EncryptionKeyInputField(
                         label = "Personal Encryption Key",
                         value = backupPassphrase,
                         onValueChange = { backupPassphrase = it },
-                        placeholder = "Enter your personal key",
+                        placeholder = if (hasPersonalKeySaved) "Enter your personal key" else "Enter key (min 4 characters)",
                         showText = showKeyText,
                         onToggleVisibility = { showKeyText = !showKeyText },
                         enabled = !isBusy && !isCoolingDown
@@ -1092,7 +1121,7 @@ fun BackupRestoreScreen(
                         .alpha(if (isBusy || isCoolingDown) 0.5f else 1f)
                         .background(colors.accent)
                         .clickable(enabled = !isBusy && !isCoolingDown) {
-                            handleStartBackup(forceAppManaged = false)
+                            handleStartBackup(forceAppManaged = !usePersonalKeyMode)
                         },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
@@ -1108,7 +1137,7 @@ fun BackupRestoreScreen(
                         text = when {
                             isCoolingDown -> "Wait ${cooldownSec}s"
                             isBackingUp -> "Backing up..."
-                            hasPersonalKeySaved -> "Backup with Personal Key"
+                            usePersonalKeyMode -> "Backup with Personal Key"
                             else -> "Instant Backup (App-Managed)"
                         },
                         fontFamily = LikkhoFontFamilies.Sans,
@@ -1118,141 +1147,158 @@ fun BackupRestoreScreen(
                     )
                 }
 
-                if (hasPersonalKeySaved) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (usePersonalKeyMode) {
+                            "Or run 1-tap App-Managed backup instead"
+                        } else {
+                            "Want password-only backup protection?"
+                        },
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 11.sp,
+                        color = colors.muted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .alpha(if (isBusy) 0.5f else 1f)
+                            .background(colors.surface)
+                            .border(1.dp, colors.accent)
+                            .clickable(enabled = !isBusy) {
+                                if (usePersonalKeyMode) {
+                                    handleSwitchToAppManagedFutureBackups()
+                                } else {
+                                    handleSwitchToPersonalKeyMode()
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "Or run 1-tap App-Managed backup instead",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 11.sp,
-                            color = colors.muted
-                        )
-                        Text(
-                            text = "Switch to App-Managed",
+                            text = if (usePersonalKeyMode) "Switch to App-Managed" else "Switch to Personal Key",
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 11.sp,
-                            color = colors.accent,
-                            modifier = Modifier.clickable(enabled = !isBusy) {
-                                handleSwitchToAppManagedFutureBackups()
-                            }
+                            color = colors.accent
                         )
                     }
                 }
             }
 
-            // 4. Add / Update Personal Encryption Key (Works on existing backup in <1s!)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .border(1.dp, if (showPostBackupKeyPrompt) colors.accent else colors.border)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            // 4. Add / Update Personal Encryption Key (Visible only in Personal Key Mode)
+            if (usePersonalKeyMode) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.bg)
+                        .border(1.dp, if (showPostBackupKeyPrompt) colors.accent else colors.border)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Key,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = when {
-                                existingBackupIsAppManagedV3 -> "Lock Backup with Personal Key"
-                                existingBackupLockedByUserKey -> "Change Personal Encryption Key"
-                                else -> "Personal Encryption Key (Optional)"
-                            },
-                            fontFamily = LikkhoFontFamilies.Serif,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            color = colors.text
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Key,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = when {
+                                    existingBackupIsAppManagedV3 -> "Lock Backup with Personal Key"
+                                    existingBackupLockedByUserKey -> "Change Personal Encryption Key"
+                                    else -> "Personal Encryption Key"
+                                },
+                                fontFamily = LikkhoFontFamilies.Serif,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = colors.text
+                            )
+                        }
+                        if (hasPersonalKeySaved) {
+                            Text(
+                                text = "✓ Key Set",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = colors.emerald
+                            )
+                        }
                     }
-                    if (hasPersonalKeySaved) {
-                        Text(
-                            text = "✓ Key Set",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            color = colors.emerald
-                        )
-                    }
-                }
-                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-                if (existingBackupLockedByUserKey) {
+                    if (existingBackupLockedByUserKey) {
+                        EncryptionKeyInputField(
+                            label = "Current Personal Key",
+                            value = currentPersonalKeyForRekey,
+                            onValueChange = { currentPersonalKeyForRekey = it },
+                            placeholder = "Enter existing key to re-lock",
+                            showText = showKeyText,
+                            onToggleVisibility = { showKeyText = !showKeyText },
+                            enabled = !isBusy && !isCoolingDown
+                        )
+                    }
+
                     EncryptionKeyInputField(
-                        label = "Current Personal Key",
-                        value = currentPersonalKeyForRekey,
-                        onValueChange = { currentPersonalKeyForRekey = it },
-                        placeholder = "Enter existing key to re-lock",
+                        label = if (existingBackupLockedByUserKey) "New Personal Key" else "Personal Encryption Key",
+                        value = newKey,
+                        onValueChange = { newKey = it },
+                        placeholder = "Minimum 4 characters",
                         showText = showKeyText,
                         onToggleVisibility = { showKeyText = !showKeyText },
                         enabled = !isBusy && !isCoolingDown
                     )
-                }
 
-                EncryptionKeyInputField(
-                    label = if (existingBackupLockedByUserKey) "New Personal Key" else "Personal Encryption Key",
-                    value = newKey,
-                    onValueChange = { newKey = it },
-                    placeholder = "Minimum 4 characters",
-                    showText = showKeyText,
-                    onToggleVisibility = { showKeyText = !showKeyText },
-                    enabled = !isBusy && !isCoolingDown
-                )
-
-                EncryptionKeyInputField(
-                    label = "Confirm Personal Key",
-                    value = confirmKey,
-                    onValueChange = { confirmKey = it },
-                    placeholder = "Re-enter personal key",
-                    showText = showKeyText,
-                    onToggleVisibility = null,
-                    enabled = !isBusy && !isCoolingDown
-                )
-
-                Row(
-                    modifier = Modifier
-                        .height(40.dp)
-                        .alpha(if (isBusy || isCoolingDown) 0.5f else 1f)
-                        .background(colors.surface)
-                        .border(1.dp, colors.border)
-                        .clickable(enabled = !isBusy && !isCoolingDown) { handleApplyOrSavePersonalKey() }
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(16.dp)
+                    EncryptionKeyInputField(
+                        label = "Confirm Personal Key",
+                        value = confirmKey,
+                        onValueChange = { confirmKey = it },
+                        placeholder = "Re-enter personal key",
+                        showText = showKeyText,
+                        onToggleVisibility = null,
+                        enabled = !isBusy && !isCoolingDown
                     )
-                    Text(
-                        text = when {
-                            isLockingKey -> "Updating Envelope Key..."
-                            existingBackupIsAppManagedV3 -> "Lock Existing Backup Now"
-                            existingBackupLockedByUserKey -> "Update Key on Existing Backup"
-                            else -> "Save Personal Key"
-                        },
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        color = colors.text
-                    )
+
+                    Row(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .alpha(if (isBusy || isCoolingDown) 0.5f else 1f)
+                            .background(colors.surface)
+                            .border(1.dp, colors.border)
+                            .clickable(enabled = !isBusy && !isCoolingDown) { handleApplyOrSavePersonalKey() }
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when {
+                                isLockingKey -> "Updating Envelope Key..."
+                                existingBackupIsAppManagedV3 -> "Lock Existing Backup Now"
+                                existingBackupLockedByUserKey -> "Update Key on Existing Backup"
+                                else -> "Save Personal Key"
+                            },
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = colors.text
+                        )
+                    }
                 }
             }
 
@@ -1324,7 +1370,7 @@ fun BackupRestoreScreen(
                     }
                 }
 
-                if (safInspect == null || !safInspect!!.exists || safInspect!!.requiresCustomKey) {
+                if (safInspect?.let { it.exists && it.requiresCustomKey } == true) {
                     EncryptionKeyInputField(
                         label = "Encryption Key",
                         value = restorePassphrase,
