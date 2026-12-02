@@ -34,6 +34,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Visibility
@@ -105,6 +107,7 @@ fun SecretTextDocumentScreen(
     var baselineTitle by remember(sessionKey) { mutableStateOf(initialItem.title) }
     var baselineBody by remember(sessionKey) { mutableStateOf(initialItem.textContent) }
     var isPinned by remember(sessionKey) { mutableStateOf(initialItem.pinned) }
+    var itemLockPin by remember(sessionKey) { mutableStateOf(initialItem.lockPin) }
     var lastUpdatedAt by remember(sessionKey) {
         mutableLongStateOf(initialItem.updatedAt.takeIf { it > 0L } ?: initialItem.createdAt)
     }
@@ -112,6 +115,7 @@ fun SecretTextDocumentScreen(
     var isMenuOpen by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(toastMessage) {
@@ -125,7 +129,10 @@ fun SecretTextDocumentScreen(
         title != baselineTitle || bodyText != baselineBody
     }
 
-    fun buildUpdatedItem(overridePinned: Boolean = isPinned): SecretVaultMediaItem {
+    fun buildUpdatedItem(
+        overridePinned: Boolean = isPinned,
+        overrideLockPin: String? = itemLockPin
+    ): SecretVaultMediaItem {
         val now = System.currentTimeMillis()
         val cleanTitle = title.trim().ifBlank { initialItem.fileName.ifBlank { "Untitled Document" } }
         val byteLen = bodyText.toByteArray(Charsets.UTF_8).size.toLong()
@@ -136,6 +143,7 @@ fun SecretTextDocumentScreen(
             textContent = bodyText,
             isEncryptedText = true,
             pinned = overridePinned,
+            lockPin = overrideLockPin?.takeIf { it.isNotBlank() },
             updatedAt = now
         )
     }
@@ -165,6 +173,7 @@ fun SecretTextDocumentScreen(
         when {
             showDiscardDialog -> showDiscardDialog = false
             showDeleteDialog -> showDeleteDialog = false
+            showPinDialog -> showPinDialog = false
             isMenuOpen -> isMenuOpen = false
             else -> attemptExit()
         }
@@ -189,30 +198,17 @@ fun SecretTextDocumentScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clickable { attemptExit() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clickable { attemptExit() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Back",
-                            tint = colors.text,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Text(
-                        text = if (isEditMode) "Write" else "Read",
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = colors.muted
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.text,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -220,6 +216,27 @@ fun SecretTextDocumentScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Document Lock PIN toggle
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(colors.bg)
+                            .border(
+                                LikkhoHairlineBorder,
+                                if (!itemLockPin.isNullOrEmpty()) colors.crimson else colors.border,
+                                RectangleShape
+                            )
+                            .clickable { showPinDialog = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (!itemLockPin.isNullOrEmpty()) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                            contentDescription = "Document lock PIN",
+                            tint = if (!itemLockPin.isNullOrEmpty()) colors.crimson else colors.muted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
                     if (!isEditMode) {
                         Box(
                             modifier = Modifier
@@ -383,6 +400,32 @@ fun SecretTextDocumentScreen(
                                 modifier = Modifier.height(40.dp),
                                 text = {
                                     Text(
+                                        text = if (itemLockPin.isNullOrEmpty()) "Lock with PIN" else "Change / Remove PIN",
+                                        fontFamily = LikkhoFontFamilies.Sans,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.text
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (itemLockPin.isNullOrEmpty()) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                                        contentDescription = null,
+                                        tint = if (itemLockPin.isNullOrEmpty()) colors.accent else colors.crimson,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                onClick = {
+                                    isMenuOpen = false
+                                    showPinDialog = true
+                                }
+                            )
+                            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                            DropdownMenuItem(
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                modifier = Modifier.height(40.dp),
+                                text = {
+                                    Text(
                                         text = "Copy Text / Code",
                                         fontFamily = LikkhoFontFamilies.Sans,
                                         fontSize = 12.sp,
@@ -475,6 +518,40 @@ fun SecretTextDocumentScreen(
                         )
                     }
                 } else {
+                    if (isPinned || !itemLockPin.isNullOrEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        ) {
+                            if (isPinned) {
+                                Text(
+                                    text = "PINNED",
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = colors.accent,
+                                    modifier = Modifier
+                                        .background(colors.accent.copy(alpha = 0.08f))
+                                        .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.5f), RectangleShape)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (!itemLockPin.isNullOrEmpty()) {
+                                Text(
+                                    text = "PIN LOCKED",
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = colors.crimson,
+                                    modifier = Modifier
+                                        .background(colors.crimson.copy(alpha = 0.08f))
+                                        .border(LikkhoHairlineBorder, colors.crimson.copy(alpha = 0.5f), RectangleShape)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = title.ifBlank { "Untitled Document" },
                         fontFamily = LikkhoFontFamilies.Serif,
@@ -630,6 +707,25 @@ fun SecretTextDocumentScreen(
                 color = colors.text
             )
         }
+    }
+
+    if (showPinDialog) {
+        EntryLockPinDialog(
+            currentPin = itemLockPin,
+            subjectLabel = "Document",
+            onSavePin = { nextPin ->
+                itemLockPin = nextPin
+                showPinDialog = false
+                val saved = buildUpdatedItem(overrideLockPin = nextPin)
+                baselineTitle = saved.title
+                baselineBody = saved.textContent
+                title = saved.title
+                lastUpdatedAt = saved.updatedAt
+                onSaveDocument(saved, false)
+                toastMessage = if (nextPin.isNullOrBlank()) "Document lock removed." else "Document lock PIN saved."
+            },
+            onDismiss = { showPinDialog = false }
+        )
     }
 
     if (showDeleteDialog) {

@@ -81,6 +81,33 @@ data class SafFolderLinkState(
     val lastError: String? = null
 )
 
+enum class AutoBackupFrequency(
+    val hours: Int,
+    val displayLabel: String,
+    val badgeLabel: String
+) {
+    EVERY_6_HOURS(6, "Every 6 hours", "6H"),
+    EVERY_12_HOURS(12, "Every 12 hours", "12H"),
+    DAILY(24, "Daily (Every 24 hours)", "DAILY"),
+    EVERY_3_DAYS(72, "Every 3 days", "3 DAYS"),
+    WEEKLY(168, "Weekly (Every 7 days)", "WEEKLY");
+
+    companion object {
+        fun fromHours(hours: Int): AutoBackupFrequency {
+            return entries.firstOrNull { it.hours == hours } ?: DAILY
+        }
+    }
+}
+
+data class AutoBackupState(
+    val enabled: Boolean = false,
+    val frequency: AutoBackupFrequency = AutoBackupFrequency.DAILY,
+    val lastRunAtMs: Long = 0L,
+    val lastStatus: String = "",
+    val lastWasError: Boolean = false,
+    val hasAuthorizedPersonalKey: Boolean = false
+)
+
 /**
  * Isolated Dual-Vault Local Repository (Primary vs Covert Decoy Vault)
  *
@@ -1720,6 +1747,77 @@ class NativeVaultRepository(context: Context) {
         return if (state.treeUri != null) state.displayName else ""
     }
 
+    // ==================== Auto Backup Config & Hardware-Encrypted Key Slot ====================
+
+    fun isAutoBackupEnabled(mode: VaultMode): Boolean =
+        safPrefs.getBoolean("${KEY_AUTO_BACKUP_ENABLED_PREFIX}${mode.wireValue}", false)
+
+    fun setAutoBackupEnabled(mode: VaultMode, enabled: Boolean) {
+        safPrefs.edit()
+            .putBoolean("${KEY_AUTO_BACKUP_ENABLED_PREFIX}${mode.wireValue}", enabled)
+            .apply()
+    }
+
+    fun getAutoBackupFrequency(mode: VaultMode): AutoBackupFrequency {
+        val hours = safPrefs.getInt(
+            "${KEY_AUTO_BACKUP_FREQ_HOURS_PREFIX}${mode.wireValue}",
+            AutoBackupFrequency.DAILY.hours
+        )
+        return AutoBackupFrequency.fromHours(hours)
+    }
+
+    fun setAutoBackupFrequency(mode: VaultMode, frequency: AutoBackupFrequency) {
+        safPrefs.edit()
+            .putInt("${KEY_AUTO_BACKUP_FREQ_HOURS_PREFIX}${mode.wireValue}", frequency.hours)
+            .apply()
+    }
+
+    fun recordAutoBackupResult(
+        mode: VaultMode,
+        timestampMs: Long = System.currentTimeMillis(),
+        status: String,
+        isError: Boolean
+    ) {
+        safPrefs.edit()
+            .putLong("${KEY_AUTO_BACKUP_LAST_RUN_PREFIX}${mode.wireValue}", timestampMs)
+            .putString("${KEY_AUTO_BACKUP_LAST_STATUS_PREFIX}${mode.wireValue}", status)
+            .putBoolean("${KEY_AUTO_BACKUP_LAST_ERROR_PREFIX}${mode.wireValue}", isError)
+            .apply()
+    }
+
+    fun getAutoBackupState(mode: VaultMode): AutoBackupState {
+        return AutoBackupState(
+            enabled = isAutoBackupEnabled(mode),
+            frequency = getAutoBackupFrequency(mode),
+            lastRunAtMs = safPrefs.getLong("${KEY_AUTO_BACKUP_LAST_RUN_PREFIX}${mode.wireValue}", 0L),
+            lastStatus = safPrefs.getString("${KEY_AUTO_BACKUP_LAST_STATUS_PREFIX}${mode.wireValue}", "").orEmpty(),
+            lastWasError = safPrefs.getBoolean("${KEY_AUTO_BACKUP_LAST_ERROR_PREFIX}${mode.wireValue}", false),
+            hasAuthorizedPersonalKey = hasAutoBackupPersonalKey(mode)
+        )
+    }
+
+    fun saveAutoBackupPersonalKey(mode: VaultMode, passphrase: String): Boolean {
+        val clean = passphrase.trim()
+        if (clean.isEmpty()) return false
+        return writeEncryptedText(File(vaultDir(mode), FILE_AUTO_BACKUP_KEY), clean)
+    }
+
+    fun loadAutoBackupPersonalKey(mode: VaultMode): String? {
+        return readEncryptedText(File(vaultDir(mode), FILE_AUTO_BACKUP_KEY))
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    fun hasAutoBackupPersonalKey(mode: VaultMode): Boolean =
+        loadAutoBackupPersonalKey(mode) != null
+
+    fun clearAutoBackupPersonalKey(mode: VaultMode) = synchronized(vaultIoLock) {
+        val file = File(vaultDir(mode), FILE_AUTO_BACKUP_KEY)
+        if (file.exists()) {
+            runCatching { file.delete() }
+        }
+    }
+
     // ==================== Clear All Data ====================
 
     fun clearAllVaultData() = synchronized(vaultIoLock) {
@@ -1847,6 +1945,12 @@ class NativeVaultRepository(context: Context) {
         const val DOCUMENT_ID_PREFIX = "lkdoc_"
         const val SECRET_MEDIA_ID_PREFIX = "lksec_"
 
+        private const val KEY_AUTO_BACKUP_ENABLED_PREFIX = "auto_backup_enabled_"
+        private const val KEY_AUTO_BACKUP_FREQ_HOURS_PREFIX = "auto_backup_freq_hours_"
+        private const val KEY_AUTO_BACKUP_LAST_RUN_PREFIX = "auto_backup_last_run_ms_"
+        private const val KEY_AUTO_BACKUP_LAST_STATUS_PREFIX = "auto_backup_last_status_"
+        private const val KEY_AUTO_BACKUP_LAST_ERROR_PREFIX = "auto_backup_last_error_"
+
         private const val FILE_LOGS = "logs.enc"
         private const val FILE_CUSTOM_FONTS = "custom_fonts.enc"
         private const val FILE_MIC_SETTINGS = "mic_settings.enc"
@@ -1860,6 +1964,7 @@ class NativeVaultRepository(context: Context) {
         private const val FILE_WORD_ANALYSES = "word_analyses.enc"
         private const val FILE_BACKUP_META = "backup_meta.enc"
         private const val FILE_KEY_HASH = "encryption_key_hash.enc"
+        private const val FILE_AUTO_BACKUP_KEY = "auto_backup_key.enc"
         private const val FILE_SECURITY = "app_security.enc"
 
         private val vaultIoLock = Any()

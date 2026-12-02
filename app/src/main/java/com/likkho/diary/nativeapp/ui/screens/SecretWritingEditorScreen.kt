@@ -485,30 +485,17 @@ fun SecretWritingEditorScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clickable { attemptExit() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clickable { attemptExit() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Back",
-                            tint = colors.text,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Text(
-                        text = if (isEditMode) "Write" else "Read",
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = colors.muted
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.text,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -1489,8 +1476,9 @@ private fun SecretVoiceNotesSection(
 }
 
 @Composable
-private fun EntryLockPinDialog(
+internal fun EntryLockPinDialog(
     currentPin: String?,
+    subjectLabel: String = "Entry",
     onSavePin: (String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1501,7 +1489,7 @@ private fun EntryLockPinDialog(
 
     LikkhoHairlineDialog(
         onDismissRequest = onDismiss,
-        title = if (currentPin.isNullOrBlank()) "Lock This Entry" else "Change Entry Lock",
+        title = if (currentPin.isNullOrBlank()) "Lock This $subjectLabel" else "Change $subjectLabel Lock",
         leadingIcon = Icons.Outlined.Lock,
         maxWidth = 380.dp,
         footer = {
@@ -1552,7 +1540,7 @@ private fun EntryLockPinDialog(
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Enter 4–6 Digit Entry PIN",
+                text = "Enter 4–6 Digit $subjectLabel PIN",
                 fontFamily = LikkhoFontFamilies.Sans,
                 fontSize = 12.sp,
                 color = colors.muted

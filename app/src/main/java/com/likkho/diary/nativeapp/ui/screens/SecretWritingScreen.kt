@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
@@ -145,6 +146,19 @@ private data class SecretEntryUnlockRequest(
     val action: SecretEntryUnlockAction
 )
 
+private enum class SecretTextUnlockAction {
+    OPEN,
+    EDIT,
+    COPY,
+    MANAGE_PIN,
+    DELETE
+}
+
+private data class SecretTextUnlockRequest(
+    val item: SecretVaultMediaItem,
+    val action: SecretTextUnlockAction
+)
+
 private data class SecretExportFormatMeta(
     val format: NativeExportFormat,
     val label: String,
@@ -208,6 +222,8 @@ fun SecretWritingScreen(
     var openMenuKey by remember { mutableStateOf<String?>(null) }
 
     var pendingUnlockRequest by remember { mutableStateOf<SecretEntryUnlockRequest?>(null) }
+    var pendingTextUnlockRequest by remember { mutableStateOf<SecretTextUnlockRequest?>(null) }
+    var pinManageTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
     var pendingDeleteLog by remember { mutableStateOf<DiaryLog?>(null) }
     var exportingLog by remember { mutableStateOf<DiaryLog?>(null) }
     var showMigrateLegacyDialog by remember { mutableStateOf(false) }
@@ -271,6 +287,8 @@ fun SecretWritingScreen(
     BackHandler(
         enabled = openMenuKey != null ||
             pendingUnlockRequest != null ||
+            pendingTextUnlockRequest != null ||
+            pinManageTextDoc != null ||
             pendingDeleteLog != null ||
             exportingLog != null ||
             showMigrateLegacyDialog ||
@@ -280,6 +298,8 @@ fun SecretWritingScreen(
         when {
             openMenuKey != null -> openMenuKey = null
             pendingUnlockRequest != null -> pendingUnlockRequest = null
+            pendingTextUnlockRequest != null -> pendingTextUnlockRequest = null
+            pinManageTextDoc != null -> pinManageTextDoc = null
             pendingDeleteLog != null -> pendingDeleteLog = null
             exportingLog != null -> exportingLog = null
             showMigrateLegacyDialog -> showMigrateLegacyDialog = false
@@ -296,20 +316,28 @@ fun SecretWritingScreen(
         val reflectionFeed = logs
             .filter { log ->
                 if (q.isEmpty()) true
-                else log.heading.lowercase(Locale.getDefault()).contains(q) ||
-                    log.plainPreview.lowercase(Locale.getDefault()).contains(q) ||
-                    log.dateStamp.lowercase(Locale.getDefault()).contains(q) ||
-                    (log.updatedDateStamp ?: "").lowercase(Locale.getDefault()).contains(q) ||
-                    extractReadablePreviewText(log).lowercase(Locale.getDefault()).contains(q)
+                else {
+                    val isLocked = !log.diaryLockPin.isNullOrEmpty()
+                    log.heading.lowercase(Locale.getDefault()).contains(q) ||
+                        log.dateStamp.lowercase(Locale.getDefault()).contains(q) ||
+                        (log.updatedDateStamp ?: "").lowercase(Locale.getDefault()).contains(q) ||
+                        (!isLocked && (
+                            log.plainPreview.lowercase(Locale.getDefault()).contains(q) ||
+                                extractReadablePreviewText(log).lowercase(Locale.getDefault()).contains(q)
+                            ))
+                }
             }
             .map { SecretWritingFeedItem.Reflection(it) }
 
         val textDocFeed = encryptedTextItems
             .filter { item ->
                 if (q.isEmpty()) true
-                else item.title.lowercase(Locale.getDefault()).contains(q) ||
-                    item.fileName.lowercase(Locale.getDefault()).contains(q) ||
-                    item.textContent.lowercase(Locale.getDefault()).contains(q)
+                else {
+                    val isLocked = !item.lockPin.isNullOrEmpty()
+                    item.title.lowercase(Locale.getDefault()).contains(q) ||
+                        item.fileName.lowercase(Locale.getDefault()).contains(q) ||
+                        (!isLocked && item.textContent.lowercase(Locale.getDefault()).contains(q))
+                }
             }
             .map { SecretWritingFeedItem.EncryptedText(it) }
 
@@ -488,10 +516,20 @@ fun SecretWritingScreen(
 
                             is SecretWritingFeedItem.EncryptedText -> {
                                 val doc = entry.item
+                                val isLockedDoc = !doc.lockPin.isNullOrEmpty()
                                 SecretEncryptedTextRow(
                                     item = doc,
                                     isMenuOpen = openMenuKey == entry.stableKey,
-                                    onRowClick = { onOpenTextDocument(doc) },
+                                    onRowClick = {
+                                        if (isLockedDoc) {
+                                            pendingTextUnlockRequest = SecretTextUnlockRequest(
+                                                item = doc,
+                                                action = SecretTextUnlockAction.OPEN
+                                            )
+                                        } else {
+                                            onOpenTextDocument(doc)
+                                        }
+                                    },
                                     onToggleMenu = {
                                         openMenuKey = if (openMenuKey == entry.stableKey) null else entry.stableKey
                                     },
@@ -500,7 +538,12 @@ fun SecretWritingScreen(
                                     },
                                     onCopy = {
                                         openMenuKey = null
-                                        if (doc.textContent.isNotEmpty()) {
+                                        if (isLockedDoc) {
+                                            pendingTextUnlockRequest = SecretTextUnlockRequest(
+                                                item = doc,
+                                                action = SecretTextUnlockAction.COPY
+                                            )
+                                        } else if (doc.textContent.isNotEmpty()) {
                                             clipboard.setText(AnnotatedString(doc.textContent))
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             localToastMessage = "Copied \"${doc.title.ifBlank { "Text" }}\"."
@@ -510,7 +553,25 @@ fun SecretWritingScreen(
                                     },
                                     onEdit = {
                                         openMenuKey = null
-                                        onEditTextDocument(doc)
+                                        if (isLockedDoc) {
+                                            pendingTextUnlockRequest = SecretTextUnlockRequest(
+                                                item = doc,
+                                                action = SecretTextUnlockAction.EDIT
+                                            )
+                                        } else {
+                                            onEditTextDocument(doc)
+                                        }
+                                    },
+                                    onManagePin = {
+                                        openMenuKey = null
+                                        if (isLockedDoc) {
+                                            pendingTextUnlockRequest = SecretTextUnlockRequest(
+                                                item = doc,
+                                                action = SecretTextUnlockAction.MANAGE_PIN
+                                            )
+                                        } else {
+                                            pinManageTextDoc = doc
+                                        }
                                     },
                                     onTogglePin = {
                                         openMenuKey = null
@@ -527,7 +588,14 @@ fun SecretWritingScreen(
                                     },
                                     onDelete = {
                                         openMenuKey = null
-                                        pendingDeleteTextDoc = doc
+                                        if (isLockedDoc) {
+                                            pendingTextUnlockRequest = SecretTextUnlockRequest(
+                                                item = doc,
+                                                action = SecretTextUnlockAction.DELETE
+                                            )
+                                        } else {
+                                            pendingDeleteTextDoc = doc
+                                        }
                                     }
                                 )
                             }
@@ -618,8 +686,10 @@ fun SecretWritingScreen(
     }
 
     pendingUnlockRequest?.let { req ->
-        SecretEntryPinUnlockDialog(
-            log = req.log,
+        SecretPinUnlockDialog(
+            title = "Unlock \"${req.log.heading.ifBlank { "Entry" }}\"",
+            expectedPin = req.log.diaryLockPin.orEmpty(),
+            pinLabel = "Enter Entry PIN",
             repository = repository,
             onDismiss = { pendingUnlockRequest = null },
             onUnlocked = {
@@ -631,6 +701,60 @@ fun SecretWritingScreen(
                     SecretEntryUnlockAction.DELETE -> pendingDeleteLog = req.log
                 }
             }
+        )
+    }
+
+    pendingTextUnlockRequest?.let { req ->
+        SecretPinUnlockDialog(
+            title = "Unlock \"${req.item.title.ifBlank { "Document" }}\"",
+            expectedPin = req.item.lockPin.orEmpty(),
+            pinLabel = "Enter Document PIN",
+            repository = repository,
+            onDismiss = { pendingTextUnlockRequest = null },
+            onUnlocked = {
+                pendingTextUnlockRequest = null
+                when (req.action) {
+                    SecretTextUnlockAction.OPEN -> onOpenTextDocument(req.item)
+                    SecretTextUnlockAction.EDIT -> onEditTextDocument(req.item)
+                    SecretTextUnlockAction.COPY -> {
+                        if (req.item.textContent.isNotEmpty()) {
+                            clipboard.setText(AnnotatedString(req.item.textContent))
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            localToastMessage = "Copied \"${req.item.title.ifBlank { "Text" }}\"."
+                        } else {
+                            localToastMessage = "Document is empty."
+                        }
+                    }
+                    SecretTextUnlockAction.MANAGE_PIN -> pinManageTextDoc = req.item
+                    SecretTextUnlockAction.DELETE -> pendingDeleteTextDoc = req.item
+                }
+            }
+        )
+    }
+
+    pinManageTextDoc?.let { targetDoc ->
+        EntryLockPinDialog(
+            currentPin = targetDoc.lockPin,
+            subjectLabel = "Document",
+            onSavePin = { nextPin ->
+                pinManageTextDoc = null
+                val updated = targetDoc.copy(
+                    lockPin = nextPin?.takeIf { it.isNotBlank() },
+                    updatedAt = System.currentTimeMillis()
+                )
+                scope.launch {
+                    val refreshed = withContext(Dispatchers.IO) {
+                        repository.upsertSecretMediaItem(VaultMode.DECOY, updated)
+                    }
+                    onSecretMediaItemsUpdated(refreshed)
+                    localToastMessage = if (nextPin.isNullOrBlank()) {
+                        "Document lock removed."
+                    } else {
+                        "Document lock PIN saved."
+                    }
+                }
+            },
+            onDismiss = { pinManageTextDoc = null }
         )
     }
 
@@ -1347,10 +1471,12 @@ private fun SecretEncryptedTextRow(
     onDismissMenu: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
+    onManagePin: () -> Unit,
     onTogglePin: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = LikkhoTheme.colors
+    val isLockedDoc = !item.lockPin.isNullOrEmpty()
     val extBadge = remember(item.fileName) {
         val ext = item.fileName.substringAfterLast('.', "").trim().uppercase(Locale.ENGLISH)
         when {
@@ -1373,7 +1499,11 @@ private fun SecretEncryptedTextRow(
             modifier = Modifier
                 .size(50.dp)
                 .background(colors.surface)
-                .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.55f), RectangleShape),
+                .border(
+                    LikkhoHairlineBorder,
+                    if (isLockedDoc) colors.crimson.copy(alpha = 0.6f) else colors.accent.copy(alpha = 0.55f),
+                    RectangleShape
+                ),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -1381,7 +1511,7 @@ private fun SecretEncryptedTextRow(
                 fontFamily = LikkhoFontFamilies.Mono,
                 fontWeight = FontWeight.Bold,
                 fontSize = if (extBadge.length >= 4) 10.sp else 12.sp,
-                color = colors.accent,
+                color = if (isLockedDoc) colors.crimson else colors.accent,
                 textAlign = TextAlign.Center,
                 maxLines = 1
             )
@@ -1400,6 +1530,14 @@ private fun SecretEncryptedTextRow(
                         modifier = Modifier.size(14.dp)
                     )
                 }
+                if (isLockedDoc) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = "Locked",
+                        tint = colors.crimson,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
                 Text(
                     text = item.title.ifBlank { "Untitled Document" },
                     fontFamily = LikkhoFontFamilies.Serif,
@@ -1411,7 +1549,15 @@ private fun SecretEncryptedTextRow(
                 )
             }
 
-            if (item.textContent.isNotBlank()) {
+            if (isLockedDoc) {
+                Text(
+                    text = "Locked with entry PIN",
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontSize = 11.sp,
+                    color = colors.crimson.copy(alpha = 0.85f),
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            } else if (item.textContent.isNotBlank()) {
                 Text(
                     text = item.textContent.trim(),
                     fontFamily = LikkhoFontFamilies.Mono,
@@ -1441,14 +1587,16 @@ private fun SecretEncryptedTextRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "· ${item.textContent.length} ch · ${formatSecretDocSize(item.fileSizeBytes)}",
-                    fontFamily = LikkhoFontFamilies.Mono,
-                    fontSize = 10.sp,
-                    color = colors.accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!isLockedDoc) {
+                    Text(
+                        text = "· ${item.textContent.length} ch · ${formatSecretDocSize(item.fileSizeBytes)}",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontSize = 10.sp,
+                        color = colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -1478,6 +1626,29 @@ private fun SecretEncryptedTextRow(
                 border = BorderStroke(LikkhoHairlineBorder, colors.border),
                 modifier = Modifier.widthIn(min = 176.dp)
             ) {
+                DropdownMenuItem(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(40.dp),
+                    text = {
+                        Text(
+                            text = if (isLockedDoc) "Change / Remove PIN" else "Lock with PIN",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.text
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isLockedDoc) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                            contentDescription = null,
+                            tint = if (isLockedDoc) colors.crimson else colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    onClick = onManagePin
+                )
+                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
                 DropdownMenuItem(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                     modifier = Modifier.height(40.dp),
@@ -1575,8 +1746,10 @@ private fun SecretEncryptedTextRow(
 }
 
 @Composable
-private fun SecretEntryPinUnlockDialog(
-    log: DiaryLog,
+private fun SecretPinUnlockDialog(
+    title: String,
+    expectedPin: String,
+    pinLabel: String,
     repository: NativeVaultRepository,
     onDismiss: () -> Unit,
     onUnlocked: () -> Unit
@@ -1614,7 +1787,7 @@ private fun SecretEntryPinUnlockDialog(
                 errorMsg = "Too many wrong attempts. Wait ${rem}s."
                 return@launch
             }
-            if (inputPin.trim() == log.diaryLockPin) {
+            if (inputPin.trim() == expectedPin) {
                 withContext(Dispatchers.IO) {
                     repository.resetPasscodeFailures()
                 }
@@ -1636,7 +1809,7 @@ private fun SecretEntryPinUnlockDialog(
 
     LikkhoHairlineDialog(
         onDismissRequest = onDismiss,
-        title = "Unlock \"${log.heading.ifBlank { "Entry" }}\"",
+        title = title,
         leadingIcon = Icons.Outlined.Lock,
         leadingIconTint = colors.crimson,
         maxWidth = 360.dp,
@@ -1683,7 +1856,7 @@ private fun SecretEntryPinUnlockDialog(
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Enter Entry PIN",
+                text = pinLabel,
                 fontFamily = LikkhoFontFamilies.Sans,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp,

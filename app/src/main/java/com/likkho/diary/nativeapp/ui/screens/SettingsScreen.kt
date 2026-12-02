@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -45,13 +46,17 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +65,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -90,14 +96,24 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.likkho.diary.nativeapp.backup.AutoBackupScheduler
+import com.likkho.diary.nativeapp.crypto.InvalidEncryptionKeyException
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
+import com.likkho.diary.nativeapp.data.AutoBackupFrequency
+import com.likkho.diary.nativeapp.data.AutoBackupState
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
+import com.likkho.diary.nativeapp.data.SafFolderLinkState
+import com.likkho.diary.nativeapp.data.SafLinkStatus
 import com.likkho.diary.nativeapp.export.NativeExportEngine
 import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.DiaryLog
@@ -105,6 +121,7 @@ import com.likkho.diary.nativeapp.model.PersonalDocument
 import com.likkho.diary.nativeapp.model.SavedPasswordItem
 import com.likkho.diary.nativeapp.model.TodoItem
 import com.likkho.diary.nativeapp.model.VaultBackupBundle
+import com.likkho.diary.nativeapp.model.VaultConfig
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
@@ -251,6 +268,54 @@ fun SettingsScreen(
     // Update checker state
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateModalResult by remember { mutableStateOf<GithubUpdateCheckResult?>(null) }
+
+    // Per-space Auto Backup state
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var autoBackupState by remember(vaultMode) { mutableStateOf(repository.getAutoBackupState(vaultMode)) }
+    var autoBackupSafState by remember(vaultMode) { mutableStateOf(repository.getSafFolderLinkState(vaultMode)) }
+    var autoBackupRequiresKey by remember(vaultMode) {
+        mutableStateOf(!repository.getEncryptionKeyHintHash(vaultMode).isNullOrBlank())
+    }
+    var autoBackupFolderLockedByKey by remember(vaultMode) { mutableStateOf(false) }
+    var showAutoBackupDialog by remember { mutableStateOf(false) }
+
+    suspend fun refreshAutoBackupState() {
+        val freshState = withContext(Dispatchers.IO) { repository.getAutoBackupState(vaultMode) }
+        val freshSaf = withContext(Dispatchers.IO) { repository.getSafFolderLinkState(vaultMode) }
+        val hasSavedKey = withContext(Dispatchers.IO) {
+            !repository.getEncryptionKeyHintHash(vaultMode).isNullOrBlank()
+        }
+        val lockedByKey = freshSaf.treeUri?.let { uri ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val inspect = streamCryptoEngine.inspectSafBackup(vaultMode, uri)
+                    inspect.exists && inspect.requiresCustomKey
+                }.getOrDefault(false)
+            }
+        } ?: false
+        autoBackupState = freshState
+        autoBackupSafState = freshSaf
+        autoBackupFolderLockedByKey = lockedByKey
+        autoBackupRequiresKey = hasSavedKey || lockedByKey
+    }
+
+    LaunchedEffect(vaultMode, currentSubPage) {
+        if (currentSubPage == SettingsSubPage.MAIN) {
+            refreshAutoBackupState()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, vaultMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { refreshAutoBackupState() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(statusToast) {
         if (statusToast != null) {
@@ -473,6 +538,7 @@ fun SettingsScreen(
 
     BackHandler {
         when {
+            showAutoBackupDialog -> showAutoBackupDialog = false
             showPasscodeDialog -> showPasscodeDialog = false
             showCustomDaysDialog -> showCustomDaysDialog = false
             showDaysCounterDialog -> showDaysCounterDialog = false
@@ -851,6 +917,16 @@ fun SettingsScreen(
                         onClick = { currentSubPage = SettingsSubPage.BACKUP_RESTORE }
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    SettingsAutoBackupRow(
+                        state = autoBackupState,
+                        onClick = {
+                            scope.launch {
+                                refreshAutoBackupState()
+                                showAutoBackupDialog = true
+                            }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -888,6 +964,16 @@ fun SettingsScreen(
                         title = "Backup & Restore",
                         subtitle = "Hybrid LKSTRM03 streaming backup to .lk_store folder",
                         onClick = { currentSubPage = SettingsSubPage.BACKUP_RESTORE }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    SettingsAutoBackupRow(
+                        state = autoBackupState,
+                        onClick = {
+                            scope.launch {
+                                refreshAutoBackupState()
+                                showAutoBackupDialog = true
+                            }
+                        }
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                     SettingsNavRow(
@@ -1548,6 +1634,30 @@ fun SettingsScreen(
         )
     }
 
+    // ==================== Auto Backup Pop-up ====================
+    if (showAutoBackupDialog) {
+        AutoBackupConfigDialog(
+            vaultMode = vaultMode,
+            initialState = autoBackupState,
+            safLinkState = autoBackupSafState,
+            requiresPersonalKey = autoBackupRequiresKey,
+            folderLockedByPersonalKey = autoBackupFolderLockedByKey,
+            repository = repository,
+            streamCryptoEngine = streamCryptoEngine,
+            onOpenBackupRestore = {
+                showAutoBackupDialog = false
+                currentSubPage = SettingsSubPage.BACKUP_RESTORE
+            },
+            onStateUpdated = { newState, toastMsg ->
+                autoBackupState = newState
+                if (toastMsg != null) {
+                    statusToast = toastMsg
+                }
+            },
+            onDismiss = { showAutoBackupDialog = false }
+        )
+    }
+
     // ==================== App Update Dialog ====================
     val pendingUpdate = updateModalResult
     if (pendingUpdate != null) {
@@ -1555,6 +1665,646 @@ fun SettingsScreen(
             result = pendingUpdate,
             onDismiss = { updateModalResult = null }
         )
+    }
+}
+
+@Composable
+private fun SettingsAutoBackupRow(
+    state: AutoBackupState,
+    onClick: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val lastTimeLabel = remember(state.lastRunAtMs) {
+        if (state.lastRunAtMs > 0L) {
+            SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(Date(state.lastRunAtMs))
+        } else {
+            null
+        }
+    }
+    val subtitleText = when {
+        state.enabled && state.lastWasError && state.lastStatus.isNotBlank() -> state.lastStatus
+        state.enabled -> buildString {
+            append("Active · ${state.frequency.displayLabel}")
+            if (lastTimeLabel != null) {
+                append(" · Last $lastTimeLabel")
+            }
+        }
+        else -> "Automatic scheduled backup · Currently Off"
+    }
+    val badgeText = if (state.enabled) state.frequency.badgeLabel else "OFF"
+    val badgeColor = when {
+        state.enabled && state.lastWasError -> colors.crimson
+        state.enabled -> colors.accent
+        else -> colors.muted
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Autorenew,
+            contentDescription = null,
+            tint = if (state.enabled && state.lastWasError) colors.crimson else colors.accent,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Auto Backup",
+                fontFamily = LikkhoFontFamilies.Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                color = colors.text
+            )
+            Text(
+                text = subtitleText,
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontSize = 12.sp,
+                color = if (state.enabled && state.lastWasError) colors.crimson else colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            modifier = Modifier
+                .background(colors.surface)
+                .border(1.dp, if (state.enabled) badgeColor.copy(alpha = 0.65f) else colors.border)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = badgeText,
+                fontFamily = LikkhoFontFamilies.Mono,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                color = badgeColor
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.muted,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun AutoBackupConfigDialog(
+    vaultMode: VaultMode,
+    initialState: AutoBackupState,
+    safLinkState: SafFolderLinkState,
+    requiresPersonalKey: Boolean,
+    folderLockedByPersonalKey: Boolean,
+    repository: NativeVaultRepository,
+    streamCryptoEngine: StreamCryptoEngine,
+    onOpenBackupRestore: () -> Unit,
+    onStateUpdated: (AutoBackupState, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val vaultCfg = remember(vaultMode) { VaultConfig.forMode(vaultMode) }
+    val spaceLabel = remember(vaultMode) {
+        if (vaultMode == VaultMode.DECOY) "Second Space" else "Main Space"
+    }
+
+    var draftEnabled by remember(initialState) { mutableStateOf(initialState.enabled) }
+    var draftFrequency by remember(initialState) { mutableStateOf(initialState.frequency) }
+    var currentStatus by remember(initialState) { mutableStateOf(initialState) }
+    var keyInput by remember { mutableStateOf("") }
+    var showKeyText by remember { mutableStateOf(false) }
+    var reauthorizingKey by remember(initialState, requiresPersonalKey) {
+        mutableStateOf(requiresPersonalKey && !initialState.hasAuthorizedPersonalKey)
+    }
+    var dialogError by remember { mutableStateOf<String?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+
+    val hasLinkedFolder = safLinkState.treeUri != null
+
+    suspend fun verifyAndPersistPersonalKeyIfNeeded(cleanKey: String): Boolean {
+        if (!requiresPersonalKey) return true
+        val needNewKey = !currentStatus.hasAuthorizedPersonalKey || reauthorizingKey || cleanKey.isNotEmpty()
+        if (!needNewKey) return true
+        if (cleanKey.length < 4) {
+            dialogError = "Enter your current Personal Encryption Key (minimum 4 characters) to authorize background Auto Backup."
+            return false
+        }
+        val rem = withContext(Dispatchers.IO) { repository.getRemainingPasscodeCooldownSeconds() }
+        if (rem > 0) {
+            dialogError = "Too many wrong attempts. Please wait ${rem}s."
+            return false
+        }
+        val hasSavedHash = withContext(Dispatchers.IO) {
+            !repository.getEncryptionKeyHintHash(vaultMode).isNullOrBlank()
+        }
+        if (hasSavedHash) {
+            val matches = withContext(Dispatchers.IO) {
+                repository.verifyEncryptionKeyPassphrase(vaultMode, cleanKey)
+            }
+            if (!matches) {
+                val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
+                dialogError = if (fail.cooldownSeconds > 0) {
+                    "Incorrect Personal Key. Locked for ${fail.cooldownSeconds}s."
+                } else {
+                    "Current Personal Encryption Key is incorrect."
+                }
+                return false
+            }
+        }
+        val treeUri = safLinkState.treeUri
+        if (treeUri != null && folderLockedByPersonalKey) {
+            val unlocks = try {
+                withContext(Dispatchers.IO) {
+                    streamCryptoEngine.verifyExistingBackupPassphrase(
+                        vaultMode = vaultMode,
+                        passphrase = cleanKey,
+                        treeUri = treeUri
+                    )
+                }
+                true
+            } catch (_: InvalidEncryptionKeyException) {
+                val fail = withContext(Dispatchers.IO) { repository.recordPasscodeFailure() }
+                dialogError = if (fail.cooldownSeconds > 0) {
+                    "Key does not unlock folder backup. Locked for ${fail.cooldownSeconds}s."
+                } else {
+                    "Entered Personal Key does not unlock the existing backup in this folder."
+                }
+                false
+            } catch (err: Throwable) {
+                dialogError = err.message ?: "Unable to verify existing folder backup key."
+                false
+            }
+            if (!unlocks) return false
+        }
+        val savedOk = withContext(Dispatchers.IO) {
+            repository.resetPasscodeFailures()
+            repository.saveAutoBackupPersonalKey(vaultMode, cleanKey)
+        }
+        if (!savedOk) {
+            dialogError = "Unable to store key in device hardware keystore."
+            return false
+        }
+        reauthorizingKey = false
+        keyInput = ""
+        currentStatus = withContext(Dispatchers.IO) { repository.getAutoBackupState(vaultMode) }
+        return true
+    }
+
+    LikkhoHairlineDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = "Auto Backup · $spaceLabel",
+        subtitle = "SCHEDULED ENCRYPTED BACKUP",
+        leadingIcon = Icons.Outlined.Autorenew,
+        dismissEnabled = !isBusy,
+        maxWidth = 420.dp,
+        footer = {
+            LikkhoDialogOutlineButton(
+                text = "Cancel",
+                enabled = !isBusy,
+                onClick = onDismiss
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LikkhoDialogPrimaryButton(
+                text = if (isBusy) "Saving..." else "Save",
+                enabled = !isBusy,
+                onClick = {
+                    if (isBusy) return@LikkhoDialogPrimaryButton
+                    dialogError = null
+                    if (draftEnabled && !hasLinkedFolder) {
+                        dialogError = "Link a Backup Folder in Backup & Restore before enabling Auto Backup."
+                        return@LikkhoDialogPrimaryButton
+                    }
+                    scope.launch {
+                        isBusy = true
+                        try {
+                            if (draftEnabled) {
+                                val keyOk = verifyAndPersistPersonalKeyIfNeeded(keyInput.trim())
+                                if (!keyOk) return@launch
+                            }
+                            val updatedState = withContext(Dispatchers.IO) {
+                                repository.setAutoBackupEnabled(vaultMode, draftEnabled)
+                                repository.setAutoBackupFrequency(vaultMode, draftFrequency)
+                                if (draftEnabled) {
+                                    AutoBackupScheduler.scheduleSpace(
+                                        context = context,
+                                        mode = vaultMode,
+                                        frequency = draftFrequency,
+                                        replaceExisting = true
+                                    )
+                                } else {
+                                    AutoBackupScheduler.cancelSpace(context, vaultMode)
+                                }
+                                repository.getAutoBackupState(vaultMode)
+                            }
+                            onStateUpdated(
+                                updatedState,
+                                if (draftEnabled) {
+                                    "$spaceLabel Auto Backup enabled (${draftFrequency.displayLabel})."
+                                } else {
+                                    "$spaceLabel Auto Backup turned off."
+                                }
+                            )
+                            onDismiss()
+                        } finally {
+                            isBusy = false
+                        }
+                    }
+                }
+            )
+        }
+    ) {
+        // 1. Master Enable Toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surface)
+                .border(1.dp, colors.border)
+                .clickable(enabled = !isBusy) {
+                    dialogError = null
+                    draftEnabled = !draftEnabled
+                }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Enable Auto Backup",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = colors.text
+                )
+                Text(
+                    text = if (vaultMode == VaultMode.DECOY) {
+                        "Backs up Secret Writing, text files & hidden media silently"
+                    } else {
+                        "Backs up Quick Notes, Documents & Passwords silently"
+                    },
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 11.sp,
+                    color = colors.muted
+                )
+            }
+            Switch(
+                checked = draftEnabled,
+                enabled = !isBusy,
+                onCheckedChange = { checked ->
+                    dialogError = null
+                    draftEnabled = checked
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.bg,
+                    checkedTrackColor = colors.accent,
+                    uncheckedThumbColor = colors.muted,
+                    uncheckedTrackColor = colors.surface,
+                    uncheckedBorderColor = colors.border
+                )
+            )
+        }
+
+        // 2. Linked Backup Folder Status
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surface)
+                .border(
+                    1.dp,
+                    if (hasLinkedFolder) colors.border else colors.crimson.copy(alpha = 0.7f)
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FolderOpen,
+                    contentDescription = null,
+                    tint = if (hasLinkedFolder) colors.accent else colors.crimson,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (hasLinkedFolder) {
+                        "Folder: ${safLinkState.displayName.ifBlank { "Selected Folder" }}/${vaultCfg.safFolderName}"
+                    } else if (safLinkState.status == SafLinkStatus.PERMISSION_REVOKED) {
+                        "Folder access revoked"
+                    } else {
+                        "No Backup Folder linked"
+                    },
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = if (hasLinkedFolder) colors.text else colors.crimson,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!hasLinkedFolder) {
+                Box(
+                    modifier = Modifier
+                        .background(colors.bg)
+                        .border(1.dp, colors.accent)
+                        .clickable(enabled = !isBusy) { onOpenBackupRestore() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Open Backup & Restore to Link Folder",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = colors.accent
+                    )
+                }
+            }
+        }
+
+        // 3. Personal Key Authorization (shown only when Personal Key mode / key-locked SAF backup is active)
+        if (requiresPersonalKey) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .border(1.dp, colors.border)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Personal Key Authorization",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = colors.text
+                        )
+                    }
+                    if (currentStatus.hasAuthorizedPersonalKey && !reauthorizingKey) {
+                        Text(
+                            text = "Update",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = colors.accent,
+                            modifier = Modifier.clickable(enabled = !isBusy) {
+                                reauthorizingKey = true
+                                dialogError = null
+                            }
+                        )
+                    }
+                }
+                if (currentStatus.hasAuthorizedPersonalKey && !reauthorizingKey) {
+                    Text(
+                        text = "Authorized in device hardware keystore for background runs.",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 11.sp,
+                        color = colors.muted
+                    )
+                } else {
+                    Text(
+                        text = "Enter your current Personal Encryption Key once so scheduled backups can run automatically without asking each time.",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = colors.muted
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.bg)
+                            .border(1.dp, colors.border)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicTextField(
+                            value = keyInput,
+                            onValueChange = {
+                                keyInput = it
+                                dialogError = null
+                            },
+                            singleLine = true,
+                            enabled = !isBusy,
+                            visualTransformation = if (showKeyText) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            textStyle = TextStyle(
+                                fontFamily = LikkhoFontFamilies.Mono,
+                                fontSize = 12.sp,
+                                color = colors.text
+                            ),
+                            cursorBrush = SolidColor(colors.accent),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (keyInput.isEmpty()) {
+                                    Text(
+                                        text = "Current Personal Encryption Key",
+                                        fontFamily = LikkhoFontFamilies.Sans,
+                                        fontSize = 12.sp,
+                                        color = colors.muted.copy(alpha = 0.65f)
+                                    )
+                                }
+                                inner()
+                            }
+                        )
+                        Icon(
+                            imageVector = if (showKeyText) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showKeyText) "Hide key" else "Show key",
+                            tint = colors.muted,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { showKeyText = !showKeyText }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Frequency Options
+        Text(
+            text = "BACKUP FREQUENCY",
+            fontFamily = LikkhoFontFamilies.Mono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp,
+            letterSpacing = 0.7.sp,
+            color = colors.muted
+        )
+        AutoBackupFrequency.entries.forEach { option ->
+            val selected = draftFrequency == option
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (isBusy) 0.6f else 1f)
+                    .background(
+                        if (selected) colors.accent.copy(alpha = 0.12f)
+                        else colors.surface
+                    )
+                    .border(
+                        1.dp,
+                        if (selected) colors.accent else colors.border
+                    )
+                    .clickable(enabled = !isBusy) {
+                        draftFrequency = option
+                        dialogError = null
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = option.displayLabel,
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 13.sp,
+                    color = if (selected) colors.accent else colors.text
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = option.badgeLabel,
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        color = if (selected) colors.accent else colors.muted
+                    )
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "Selected",
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Last Run Status & Run Now Action
+        if (currentStatus.lastRunAtMs > 0L || currentStatus.lastStatus.isNotBlank()) {
+            val formattedTime = if (currentStatus.lastRunAtMs > 0L) {
+                SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date(currentStatus.lastRunAtMs))
+            } else {
+                ""
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .border(
+                        1.dp,
+                        if (currentStatus.lastWasError) colors.crimson.copy(alpha = 0.65f) else colors.border
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (formattedTime.isNotEmpty()) {
+                    Text(
+                        text = "Last run · $formattedTime",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontSize = 10.sp,
+                        color = colors.muted
+                    )
+                }
+                if (currentStatus.lastStatus.isNotBlank()) {
+                    Text(
+                        text = currentStatus.lastStatus,
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 12.sp,
+                        color = if (currentStatus.lastWasError) colors.crimson else colors.text
+                    )
+                }
+            }
+        }
+
+        if (hasLinkedFolder) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (isBusy) 0.55f else 1f)
+                    .background(colors.bg)
+                    .border(1.dp, colors.border)
+                    .clickable(enabled = !isBusy) {
+                        dialogError = null
+                        scope.launch {
+                            isBusy = true
+                            try {
+                                val keyOk = verifyAndPersistPersonalKeyIfNeeded(keyInput.trim())
+                                if (!keyOk) return@launch
+                                val runResult = AutoBackupScheduler.runAutoBackupNow(
+                                    context = context,
+                                    mode = vaultMode,
+                                    requireEnabled = false
+                                )
+                                val refreshed = withContext(Dispatchers.IO) {
+                                    repository.getAutoBackupState(vaultMode)
+                                }
+                                currentStatus = refreshed
+                                onStateUpdated(refreshed, null)
+                                if (!runResult.success) {
+                                    dialogError = runResult.message
+                                }
+                            } finally {
+                                isBusy = false
+                            }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Restore,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isBusy) "Running Backup Now..." else "Run Backup Now",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = colors.accent
+                )
+            }
+        }
+
+        val err = dialogError
+        if (!err.isNullOrBlank()) {
+            Text(
+                text = err,
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                color = colors.crimson
+            )
+        }
     }
 }
 
@@ -2639,6 +3389,7 @@ private fun LegalAndAboutSubScreen(
                             withContext(Dispatchers.IO) {
                                 repository.clearAllVaultData()
                             }
+                            AutoBackupScheduler.cancelAll(context)
                             onClearAllDataCompleted()
                         }
                     }

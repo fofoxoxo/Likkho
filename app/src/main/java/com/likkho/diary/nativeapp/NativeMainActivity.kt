@@ -45,6 +45,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.likkho.diary.R
+import com.likkho.diary.nativeapp.backup.AutoBackupScheduler
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.export.NativeExportEngine
@@ -693,6 +694,7 @@ class NativeMainActivity : FragmentActivity() {
                     this@NativeMainActivity,
                     todos
                 )
+                AutoBackupScheduler.resyncAll(this@NativeMainActivity, repository)
             }
             val syncedReminders = withContext(Dispatchers.IO) {
                 ReminderAlarmScheduler.rescheduleAllPendingAlarms(
@@ -783,6 +785,9 @@ class NativeMainActivity : FragmentActivity() {
                 reminders = syncedReminders
             }
 
+            withContext(Dispatchers.IO) {
+                AutoBackupScheduler.resyncSpace(this@NativeMainActivity, mode, repository)
+            }
             applyPasscodeSecurityFlags(repository.isAppPasscodeProtectionEnabled())
             processPendingActionsIfReady()
         }
@@ -810,6 +815,7 @@ class NativeMainActivity : FragmentActivity() {
         cancelAllLoadedReminders()
         TodoNotificationScheduler.cancelAllActiveNotifications(this, todos)
         QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this, quickNotes)
+        AutoBackupScheduler.cancelAll(this)
         appThemeMode = AppThemeMode.LIGHT
         appDateTimeFont = AppDateTimeFont.SPACE_MONO
         logs = emptyList()

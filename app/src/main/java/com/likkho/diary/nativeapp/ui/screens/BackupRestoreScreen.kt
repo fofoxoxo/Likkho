@@ -339,7 +339,12 @@ fun BackupRestoreScreen(
                                 treeUri = uri
                             )
                         }
-                        withContext(Dispatchers.IO) { repository.resetPasscodeFailures() }
+                        withContext(Dispatchers.IO) {
+                            repository.resetPasscodeFailures()
+                            if (repository.isAutoBackupEnabled(vaultMode) || repository.hasAutoBackupPersonalKey(vaultMode)) {
+                                repository.saveAutoBackupPersonalKey(vaultMode, trimmedNew)
+                            }
+                        }
                         savedKeyHash = updatedMeta.keyHintHash
                         usePersonalKeyMode = true
                         backupMeta = updatedMeta
@@ -393,7 +398,11 @@ fun BackupRestoreScreen(
                         }
                         val hash = withContext(Dispatchers.IO) {
                             repository.resetPasscodeFailures()
-                            repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
+                            val savedHash = repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
+                            if (repository.isAutoBackupEnabled(vaultMode) || repository.hasAutoBackupPersonalKey(vaultMode)) {
+                                repository.saveAutoBackupPersonalKey(vaultMode, trimmedNew)
+                            }
+                            savedHash
                         }
                         savedKeyHash = hash
                         usePersonalKeyMode = true
@@ -453,7 +462,11 @@ fun BackupRestoreScreen(
                         }
                         val hash = withContext(Dispatchers.IO) {
                             repository.resetPasscodeFailures()
-                            repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
+                            val savedHash = repository.setEncryptionKeyPassphrase(vaultMode, trimmedNew)
+                            if (repository.isAutoBackupEnabled(vaultMode) || repository.hasAutoBackupPersonalKey(vaultMode)) {
+                                repository.saveAutoBackupPersonalKey(vaultMode, trimmedNew)
+                            }
+                            savedHash
                         }
                         savedKeyHash = hash
                         usePersonalKeyMode = true
@@ -487,6 +500,7 @@ fun BackupRestoreScreen(
         scope.launch {
             withContext(Dispatchers.IO) {
                 repository.clearEncryptionKeyPassphrase(vaultMode)
+                repository.clearAutoBackupPersonalKey(vaultMode)
             }
             savedKeyHash = null
             usePersonalKeyMode = false
@@ -632,6 +646,9 @@ fun BackupRestoreScreen(
 
                 if (effectiveKey.isNotEmpty()) {
                     savedKeyHash = withContext(Dispatchers.IO) {
+                        if (repository.isAutoBackupEnabled(vaultMode) || repository.hasAutoBackupPersonalKey(vaultMode)) {
+                            repository.saveAutoBackupPersonalKey(vaultMode, effectiveKey)
+                        }
                         repository.getEncryptionKeyHintHash(vaultMode)
                             ?: repository.setEncryptionKeyPassphrase(vaultMode, effectiveKey)
                     }
@@ -639,7 +656,10 @@ fun BackupRestoreScreen(
                     showPostBackupKeyPrompt = false
                 } else {
                     if (forceAppManaged || !usePersonalKeyMode) {
-                        withContext(Dispatchers.IO) { repository.clearEncryptionKeyPassphrase(vaultMode) }
+                        withContext(Dispatchers.IO) {
+                            repository.clearEncryptionKeyPassphrase(vaultMode)
+                            repository.clearAutoBackupPersonalKey(vaultMode)
+                        }
                         savedKeyHash = null
                         usePersonalKeyMode = false
                     }
@@ -745,8 +765,12 @@ fun BackupRestoreScreen(
                     repository.resetPasscodeFailures()
                     if (inspect.requiresCustomKey && key.isNotEmpty()) {
                         savedKeyHash = repository.setEncryptionKeyPassphrase(vaultMode, key)
+                        if (repository.isAutoBackupEnabled(vaultMode) || repository.hasAutoBackupPersonalKey(vaultMode)) {
+                            repository.saveAutoBackupPersonalKey(vaultMode, key)
+                        }
                     } else if (!inspect.requiresCustomKey) {
                         repository.clearEncryptionKeyPassphrase(vaultMode)
+                        repository.clearAutoBackupPersonalKey(vaultMode)
                         savedKeyHash = null
                     }
                     repository.saveLogs(vaultMode, restoredBundle.logs)

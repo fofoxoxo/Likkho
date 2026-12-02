@@ -742,6 +742,7 @@ data class SecretVaultMediaItem(
     val textContent: String = "",
     val isEncryptedText: Boolean = false,
     val pinned: Boolean = false,
+    val lockPin: String? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 ) {
@@ -758,6 +759,7 @@ data class SecretVaultMediaItem(
         if (textContent.isNotEmpty()) put("textContent", textContent)
         put("isEncryptedText", isEncryptedText)
         put("pinned", pinned)
+        put("lockPin", lockPin ?: JSONObject.NULL)
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
     }
@@ -776,6 +778,7 @@ data class SecretVaultMediaItem(
             textContent = obj.optString("textContent", ""),
             isEncryptedText = obj.optBoolean("isEncryptedText", false),
             pinned = obj.optBoolean("pinned", false),
+            lockPin = obj.optString("lockPin").takeIf { it.isNotEmpty() && !obj.isNull("lockPin") },
             createdAt = obj.optLong("createdAt", 0L),
             updatedAt = obj.optLong("updatedAt", 0L)
         )
