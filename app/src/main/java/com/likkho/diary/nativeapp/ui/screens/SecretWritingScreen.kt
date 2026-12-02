@@ -11,7 +11,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,11 +28,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -54,7 +50,6 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -194,6 +189,8 @@ fun SecretWritingScreen(
     onOpenSettings: () -> Unit,
     onCreateEntry: () -> Unit,
     onOpenEntry: (DiaryLog) -> Unit,
+    onOpenTextDocument: (SecretVaultMediaItem) -> Unit = {},
+    onEditTextDocument: (SecretVaultMediaItem) -> Unit = {},
     onTogglePin: (DiaryLog) -> Unit,
     onShareLikkho: (DiaryLog) -> Unit,
     onExportEntry: (DiaryLog, NativeExportFormat) -> Unit,
@@ -215,8 +212,6 @@ fun SecretWritingScreen(
     var exportingLog by remember { mutableStateOf<DiaryLog?>(null) }
     var showMigrateLegacyDialog by remember { mutableStateOf(false) }
 
-    var viewingTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
-    var editingTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
     var pendingDeleteTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
     var localToastMessage by remember { mutableStateOf<String?>(null) }
     var isImportingFiles by remember { mutableStateOf(false) }
@@ -279,8 +274,6 @@ fun SecretWritingScreen(
             pendingDeleteLog != null ||
             exportingLog != null ||
             showMigrateLegacyDialog ||
-            viewingTextDoc != null ||
-            editingTextDoc != null ||
             pendingDeleteTextDoc != null ||
             isSearchOpen
     ) {
@@ -291,8 +284,6 @@ fun SecretWritingScreen(
             exportingLog != null -> exportingLog = null
             showMigrateLegacyDialog -> showMigrateLegacyDialog = false
             pendingDeleteTextDoc != null -> pendingDeleteTextDoc = null
-            editingTextDoc != null -> editingTextDoc = null
-            viewingTextDoc != null -> viewingTextDoc = null
             isSearchOpen -> {
                 isSearchOpen = false
                 searchQuery = ""
@@ -500,7 +491,7 @@ fun SecretWritingScreen(
                                 SecretEncryptedTextRow(
                                     item = doc,
                                     isMenuOpen = openMenuKey == entry.stableKey,
-                                    onRowClick = { viewingTextDoc = doc },
+                                    onRowClick = { onOpenTextDocument(doc) },
                                     onToggleMenu = {
                                         openMenuKey = if (openMenuKey == entry.stableKey) null else entry.stableKey
                                     },
@@ -519,7 +510,7 @@ fun SecretWritingScreen(
                                     },
                                     onEdit = {
                                         openMenuKey = null
-                                        editingTextDoc = doc
+                                        onEditTextDocument(doc)
                                     },
                                     onTogglePin = {
                                         openMenuKey = null
@@ -661,40 +652,6 @@ fun SecretWritingScreen(
             onSelectFormat = { fmt ->
                 exportingLog = null
                 onExportEntry(targetLog, fmt)
-            }
-        )
-    }
-
-    viewingTextDoc?.let { activeDoc ->
-        SecretTextDocumentViewerDialog(
-            item = activeDoc,
-            onDismiss = { viewingTextDoc = null },
-            onCopy = {
-                clipboard.setText(AnnotatedString(activeDoc.textContent))
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                localToastMessage = "Copied \"${activeDoc.title.ifBlank { "Document" }}\"."
-            },
-            onEdit = {
-                viewingTextDoc = null
-                editingTextDoc = activeDoc
-            }
-        )
-    }
-
-    editingTextDoc?.let { activeDoc ->
-        SecretTextDocumentEditorDialog(
-            initialItem = activeDoc,
-            onDismiss = { editingTextDoc = null },
-            onSave = { savedDoc ->
-                editingTextDoc = null
-                scope.launch {
-                    val refreshed = withContext(Dispatchers.IO) {
-                        repository.upsertSecretMediaItem(VaultMode.DECOY, savedDoc)
-                    }
-                    onSecretMediaItemsUpdated(refreshed)
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    localToastMessage = "Updated \"${savedDoc.title}\"."
-                }
             }
         )
     }
@@ -1443,17 +1400,11 @@ private fun SecretEncryptedTextRow(
                         modifier = Modifier.size(14.dp)
                     )
                 }
-                Icon(
-                    imageVector = Icons.Outlined.Lock,
-                    contentDescription = "Encrypted Document",
-                    tint = colors.accent,
-                    modifier = Modifier.size(13.dp)
-                )
                 Text(
-                    text = item.title.ifBlank { "Encrypted Text" },
+                    text = item.title.ifBlank { "Untitled Document" },
                     fontFamily = LikkhoFontFamilies.Serif,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
+                    fontSize = 19.sp,
                     color = colors.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1527,32 +1478,6 @@ private fun SecretEncryptedTextRow(
                 border = BorderStroke(LikkhoHairlineBorder, colors.border),
                 modifier = Modifier.widthIn(min = 176.dp)
             ) {
-                DropdownMenuItem(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    modifier = Modifier.height(40.dp),
-                    text = {
-                        Text(
-                            text = "View Document",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.text
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Visibility,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    onClick = {
-                        onDismissMenu()
-                        onRowClick()
-                    }
-                )
-                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
                 DropdownMenuItem(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                     modifier = Modifier.height(40.dp),
@@ -1645,213 +1570,6 @@ private fun SecretEncryptedTextRow(
                     onClick = onDelete
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun SecretTextDocumentViewerDialog(
-    item: SecretVaultMediaItem,
-    onDismiss: () -> Unit,
-    onCopy: () -> Unit,
-    onEdit: () -> Unit
-) {
-    val colors = LikkhoTheme.colors
-    var wrapLines by remember(item.id) { mutableStateOf(true) }
-
-    LikkhoHairlineDialog(
-        onDismissRequest = onDismiss,
-        title = item.title.ifBlank { "Encrypted Document" },
-        subtitle = buildString {
-            if (item.fileName.isNotBlank()) append("${item.fileName} · ")
-            append("${item.textContent.length} chars · AES-256-GCM")
-        },
-        leadingIcon = Icons.Outlined.Lock,
-        maxWidth = 540.dp,
-        maxHeight = 680.dp,
-        scrollableBody = false,
-        headerTrailing = {
-            Box(
-                modifier = Modifier
-                    .height(28.dp)
-                    .background(colors.bg)
-                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                    .clickable { wrapLines = !wrapLines }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (wrapLines) "WRAP" else "RAW",
-                    fontFamily = LikkhoFontFamilies.Mono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    color = colors.accent
-                )
-            }
-        },
-        footer = {
-            LikkhoDialogOutlineButton(
-                text = "Copy",
-                leadingIcon = Icons.Outlined.ContentCopy,
-                onClick = onCopy
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            LikkhoDialogOutlineButton(
-                text = "Edit",
-                leadingIcon = Icons.Outlined.Edit,
-                onClick = onEdit
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            LikkhoDialogPrimaryButton(
-                text = "Close",
-                onClick = onDismiss
-            )
-        }
-    ) {
-        val baseModifier = Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .background(colors.surface)
-            .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-            .verticalScroll(rememberScrollState())
-            .let { mod ->
-                if (wrapLines) mod else mod.horizontalScroll(rememberScrollState())
-            }
-            .padding(12.dp)
-
-        Box(modifier = baseModifier) {
-            Text(
-                text = item.textContent.ifBlank { "(Empty document)" },
-                fontFamily = LikkhoFontFamilies.Mono,
-                fontSize = 12.sp,
-                lineHeight = 19.sp,
-                color = colors.text
-            )
-        }
-    }
-}
-
-@Composable
-private fun SecretTextDocumentEditorDialog(
-    initialItem: SecretVaultMediaItem,
-    onDismiss: () -> Unit,
-    onSave: (SecretVaultMediaItem) -> Unit
-) {
-    val colors = LikkhoTheme.colors
-    var title by remember(initialItem.id) { mutableStateOf(initialItem.title) }
-    var body by remember(initialItem.id) { mutableStateOf(initialItem.textContent) }
-
-    LikkhoHairlineDialog(
-        onDismissRequest = onDismiss,
-        title = "Edit Document",
-        subtitle = initialItem.fileName.ifBlank { "ENCRYPTED TEXT" },
-        leadingIcon = Icons.Outlined.Lock,
-        maxWidth = 540.dp,
-        maxHeight = 680.dp,
-        footer = {
-            LikkhoDialogOutlineButton(text = "Cancel", onClick = onDismiss)
-            Spacer(modifier = Modifier.width(8.dp))
-            LikkhoDialogPrimaryButton(
-                text = "Save Encrypted",
-                enabled = title.trim().isNotEmpty() || body.trim().isNotEmpty(),
-                onClick = {
-                    val now = System.currentTimeMillis()
-                    val cleanTitle = title.trim().ifBlank { "Encrypted Text" }
-                    val byteLen = body.toByteArray(Charsets.UTF_8).size.toLong()
-                    val saved = initialItem.copy(
-                        title = cleanTitle,
-                        fileName = initialItem.fileName.ifBlank { "$cleanTitle.txt" },
-                        fileSizeBytes = byteLen,
-                        textContent = body,
-                        isEncryptedText = true,
-                        updatedAt = now
-                    )
-                    onSave(saved)
-                }
-            )
-        }
-    ) {
-        Text(
-            text = "TITLE",
-            fontFamily = LikkhoFontFamilies.Mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 10.sp,
-            color = colors.muted
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .background(colors.surface)
-                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            if (title.isEmpty()) {
-                Text(
-                    text = "Document title...",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 12.sp,
-                    color = colors.muted
-                )
-            }
-            BasicTextField(
-                value = title,
-                onValueChange = { title = it },
-                singleLine = true,
-                textStyle = TextStyle(
-                    fontFamily = LikkhoFontFamilies.Serif,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    color = colors.text
-                ),
-                cursorBrush = SolidColor(colors.accent),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Next
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        Text(
-            text = "CONTENT / CODE",
-            fontFamily = LikkhoFontFamilies.Mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 10.sp,
-            color = colors.muted
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 200.dp, max = 360.dp)
-                .background(colors.surface)
-                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                .padding(10.dp)
-        ) {
-            if (body.isEmpty()) {
-                Text(
-                    text = "Text or source code...",
-                    fontFamily = LikkhoFontFamilies.Mono,
-                    fontSize = 12.sp,
-                    color = colors.muted
-                )
-            }
-            BasicTextField(
-                value = body,
-                onValueChange = { body = it },
-                textStyle = TextStyle(
-                    fontFamily = LikkhoFontFamilies.Mono,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = colors.text
-                ),
-                cursorBrush = SolidColor(colors.accent),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 180.dp)
-                    .verticalScroll(rememberScrollState())
-            )
         }
     }
 }

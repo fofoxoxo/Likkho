@@ -68,6 +68,7 @@ import com.likkho.diary.nativeapp.ui.screens.EverydayShellScreen
 import com.likkho.diary.nativeapp.ui.screens.PasscodeLockScreen
 import com.likkho.diary.nativeapp.ui.screens.QuickNoteModal
 import com.likkho.diary.nativeapp.ui.screens.QuickNoteSystemSync
+import com.likkho.diary.nativeapp.ui.screens.SecretTextDocumentScreen
 import com.likkho.diary.nativeapp.ui.screens.SecretWritingEditorScreen
 import com.likkho.diary.nativeapp.ui.screens.SecretWritingScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsScreen
@@ -93,6 +94,7 @@ import java.util.UUID
 private enum class NativeScreenRoute {
     HOME,
     SECRET_EDITOR,
+    SECRET_TEXT_EDITOR,
     SETTINGS
 }
 
@@ -143,6 +145,8 @@ class NativeMainActivity : FragmentActivity() {
     // Secret Writing Reader / Editor State (VaultMode.DECOY)
     private var editingLog by mutableStateOf<DiaryLog?>(null)
     private var secretEditorStartInEditMode by mutableStateOf(false)
+    private var editingSecretTextDoc by mutableStateOf<SecretVaultMediaItem?>(null)
+    private var secretTextStartInEditMode by mutableStateOf(false)
 
     // Standalone Quick Note & To-Do Launch Overlays (Widget / QS Tiles / Shortcuts)
     private var showStandaloneQuickNoteModal by mutableStateOf(false)
@@ -343,6 +347,16 @@ class NativeMainActivity : FragmentActivity() {
                                                 secretEditorStartInEditMode = false
                                                 currentRoute = NativeScreenRoute.SECRET_EDITOR
                                             },
+                                            onOpenTextDocument = { doc ->
+                                                editingSecretTextDoc = doc
+                                                secretTextStartInEditMode = false
+                                                currentRoute = NativeScreenRoute.SECRET_TEXT_EDITOR
+                                            },
+                                            onEditTextDocument = { doc ->
+                                                editingSecretTextDoc = doc
+                                                secretTextStartInEditMode = true
+                                                currentRoute = NativeScreenRoute.SECRET_TEXT_EDITOR
+                                            },
                                             onTogglePin = { log ->
                                                 val updated = log.copy(pinned = !log.pinned)
                                                 lifecycleScope.launch {
@@ -393,6 +407,51 @@ class NativeMainActivity : FragmentActivity() {
                                             }
                                         )
                                     } else {
+                                        currentRoute = NativeScreenRoute.HOME
+                                    }
+                                }
+
+                                NativeScreenRoute.SECRET_TEXT_EDITOR -> {
+                                    val activeDoc = editingSecretTextDoc
+                                    if (currentVaultMode == VaultMode.DECOY && activeDoc != null) {
+                                        SecretTextDocumentScreen(
+                                            initialItem = activeDoc,
+                                            startInEditMode = secretTextStartInEditMode,
+                                            onSaveDocument = { savedDoc, exitAfterSave ->
+                                                lifecycleScope.launch {
+                                                    val refreshed = withContext(Dispatchers.IO) {
+                                                        repository.upsertSecretMediaItem(VaultMode.DECOY, savedDoc)
+                                                    }
+                                                    secretMediaItems = refreshed
+                                                    editingSecretTextDoc = savedDoc
+                                                    if (exitAfterSave) {
+                                                        editingSecretTextDoc = null
+                                                        currentRoute = NativeScreenRoute.HOME
+                                                    }
+                                                }
+                                            },
+                                            onDeleteDocument = { deletedId ->
+                                                lifecycleScope.launch {
+                                                    val remaining = withContext(Dispatchers.IO) {
+                                                        repository.deleteSecretMediaItem(
+                                                            VaultMode.DECOY,
+                                                            deletedId,
+                                                            pruneFiles = false
+                                                        )
+                                                    }
+                                                    secretMediaItems = remaining
+                                                    editingSecretTextDoc = null
+                                                    currentRoute = NativeScreenRoute.HOME
+                                                    statusBanner = "Document deleted."
+                                                }
+                                            },
+                                            onExitWorkspace = {
+                                                editingSecretTextDoc = null
+                                                currentRoute = NativeScreenRoute.HOME
+                                            }
+                                        )
+                                    } else {
+                                        editingSecretTextDoc = null
                                         currentRoute = NativeScreenRoute.HOME
                                     }
                                 }
@@ -731,6 +790,7 @@ class NativeMainActivity : FragmentActivity() {
 
     private fun lockVault() {
         editingLog = null
+        editingSecretTextDoc = null
         logs = emptyList()
         legacyPrimaryLogsCount = 0
         quickNotes = emptyList()
@@ -762,6 +822,7 @@ class NativeMainActivity : FragmentActivity() {
         savedPasswords = emptyList()
         secretMediaItems = emptyList()
         editingLog = null
+        editingSecretTextDoc = null
         currentVaultMode = VaultMode.PRIMARY
         currentRoute = NativeScreenRoute.HOME
         isLocked = false
