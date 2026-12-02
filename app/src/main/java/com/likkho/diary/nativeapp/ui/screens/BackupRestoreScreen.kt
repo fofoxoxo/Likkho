@@ -1187,7 +1187,7 @@ fun BackupRestoreScreen(
                     text = if (vaultMode == VaultMode.PRIMARY) {
                         "Includes: Habits & habit reminders · Documents · Passwords · Hidden Quick Notes (To-Dos stay local)."
                     } else {
-                        "Includes: Secret Writing & Long Notes · Encrypted Text Files · Hidden Media Vault."
+                        "Includes: Secret Writing Reflections · Encrypted Text & Code Documents."
                     },
                     fontFamily = LikkhoFontFamilies.Sans,
                     fontSize = 11.sp,

@@ -1,13 +1,17 @@
 package com.likkho.diary.nativeapp.ui.screens
 
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,15 +30,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -42,10 +50,11 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -61,7 +70,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,8 +81,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -92,6 +103,7 @@ import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.DiaryLog
 import com.likkho.diary.nativeapp.model.SecretMediaType
 import com.likkho.diary.nativeapp.model.SecretVaultMediaItem
+import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
@@ -106,18 +118,24 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
-private enum class SecondSpaceSection(
-    val label: String,
-    val icon: ImageVector
-) {
-    WRITING_TEXT("Writing & Text", Icons.Outlined.MenuBook),
-    MEDIA_VAULT("Media Vault", Icons.Outlined.PhotoLibrary)
-}
+private sealed interface SecretWritingFeedItem {
+    val stableKey: String
+    val sortPinned: Boolean
+    val sortEpoch: Long
 
-private enum class SecondSpaceWritingSubTab(val label: String) {
-    REFLECTIONS("Reflections"),
-    TEXT_FILES("Encrypted Text")
+    data class Reflection(val log: DiaryLog) : SecretWritingFeedItem {
+        override val stableKey: String = "log_${log.id}"
+        override val sortPinned: Boolean = log.pinned
+        override val sortEpoch: Long = maxOf(log.updatedAt, log.createdAt)
+    }
+
+    data class EncryptedText(val item: SecretVaultMediaItem) : SecretWritingFeedItem {
+        override val stableKey: String = "txt_${item.id}"
+        override val sortPinned: Boolean = item.pinned
+        override val sortEpoch: Long = maxOf(item.updatedAt, item.createdAt)
+    }
 }
 
 private enum class SecretEntryUnlockAction {
@@ -153,10 +171,10 @@ private val SECRET_EXPORT_FORMATS = listOf(
 /**
  * Pure Native Compose Second Space Screen (`VaultMode.DECOY`).
  *
- * Clean segmented Second Space architecture:
- * - **Writing & Text**: Distraction-free encrypted Secret Reflections (`DiaryLog`) + Encrypted Long Notes/Text Files (`AES-256-GCM`)
- * - **Media Vault**: Hidden `.nomedia` Photos, Videos & Audio sandbox (`SecretMediaVaultScreen`)
- * - Optional safe migration banner if legacy diaries exist in `real_vault`
+ * Unified Secret Writing workspace:
+ * - Directly below the "Secret Writing" header sits a unified chronological/pinned feed of
+ *   Secret Reflections (`DiaryLog`) and Encrypted Text / Imported Code Documents (`AES-256-GCM`).
+ * - Floating bottom-right `Import` (any text or source code file) + `Write` (new reflection) actions.
  */
 @Composable
 fun SecretWritingScreen(
@@ -183,74 +201,134 @@ fun SecretWritingScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val isBusy = !processingBanner.isNullOrBlank()
-
-    var activeSection by rememberSaveable { mutableStateOf(SecondSpaceSection.WRITING_TEXT) }
-    var activeWritingSubTab by rememberSaveable { mutableStateOf(SecondSpaceWritingSubTab.REFLECTIONS) }
 
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var openMenuLogId by remember { mutableStateOf<String?>(null) }
+    var openMenuKey by remember { mutableStateOf<String?>(null) }
 
     var pendingUnlockRequest by remember { mutableStateOf<SecretEntryUnlockRequest?>(null) }
     var pendingDeleteLog by remember { mutableStateOf<DiaryLog?>(null) }
     var exportingLog by remember { mutableStateOf<DiaryLog?>(null) }
     var showMigrateLegacyDialog by remember { mutableStateOf(false) }
 
-    val encryptedTextItems = remember(secretMediaItems) {
-        secretMediaItems.filter { it.mediaType == SecretMediaType.TEXT }
-    }
-    val multimediaItemsCount = remember(secretMediaItems) {
-        secretMediaItems.count { it.mediaType != SecretMediaType.TEXT }
+    var viewingTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
+    var editingTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
+    var pendingDeleteTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
+    var localToastMessage by remember { mutableStateOf<String?>(null) }
+    var isImportingFiles by remember { mutableStateOf(false) }
+
+    LaunchedEffect(localToastMessage) {
+        if (localToastMessage != null) {
+            delay(2800L)
+            localToastMessage = null
+        }
     }
 
-    BackHandler(
-        enabled = openMenuLogId != null ||
-            pendingUnlockRequest != null ||
-            pendingDeleteLog != null ||
-            exportingLog != null ||
-            showMigrateLegacyDialog ||
-            isSearchOpen ||
-            activeSection != SecondSpaceSection.WRITING_TEXT ||
-            activeWritingSubTab != SecondSpaceWritingSubTab.REFLECTIONS
-    ) {
-        when {
-            openMenuLogId != null -> openMenuLogId = null
-            pendingUnlockRequest != null -> pendingUnlockRequest = null
-            pendingDeleteLog != null -> pendingDeleteLog = null
-            exportingLog != null -> exportingLog = null
-            showMigrateLegacyDialog -> showMigrateLegacyDialog = false
-            isSearchOpen -> {
-                isSearchOpen = false
-                searchQuery = ""
-            }
-            activeSection == SecondSpaceSection.MEDIA_VAULT -> {
-                activeSection = SecondSpaceSection.WRITING_TEXT
-            }
-            activeWritingSubTab != SecondSpaceWritingSubTab.REFLECTIONS -> {
-                activeWritingSubTab = SecondSpaceWritingSubTab.REFLECTIONS
+    val textFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        onSystemPickerStateChanged(false)
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingFiles = true
+            try {
+                var importedCount = 0
+                var skippedBinaryCount = 0
+                var latest = secretMediaItems
+                for (uri in uris) {
+                    val imported = withContext(Dispatchers.IO) {
+                        repository.importSecretMediaFromUri(VaultMode.DECOY, uri, SecretMediaType.TEXT)
+                    }
+                    if (imported != null) {
+                        latest = withContext(Dispatchers.IO) {
+                            repository.upsertSecretMediaItem(VaultMode.DECOY, imported)
+                        }
+                        importedCount++
+                    } else {
+                        skippedBinaryCount++
+                    }
+                }
+                if (importedCount > 0) {
+                    onSecretMediaItemsUpdated(latest)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    localToastMessage = if (skippedBinaryCount > 0) {
+                        "Imported $importedCount ${if (importedCount == 1) "file" else "files"} ($skippedBinaryCount non-text skipped)."
+                    } else {
+                        "Imported $importedCount ${if (importedCount == 1) "file" else "files"} into Secret Writing."
+                    }
+                } else {
+                    localToastMessage = "Could not import selected file as text or code."
+                }
+            } finally {
+                isImportingFiles = false
             }
         }
     }
 
-    val sortedAndFilteredLogs = remember(logs, searchQuery) {
+    val encryptedTextItems = remember(secretMediaItems) {
+        secretMediaItems.filter { it.mediaType == SecretMediaType.TEXT }
+    }
+
+    BackHandler(
+        enabled = openMenuKey != null ||
+            pendingUnlockRequest != null ||
+            pendingDeleteLog != null ||
+            exportingLog != null ||
+            showMigrateLegacyDialog ||
+            viewingTextDoc != null ||
+            editingTextDoc != null ||
+            pendingDeleteTextDoc != null ||
+            isSearchOpen
+    ) {
+        when {
+            openMenuKey != null -> openMenuKey = null
+            pendingUnlockRequest != null -> pendingUnlockRequest = null
+            pendingDeleteLog != null -> pendingDeleteLog = null
+            exportingLog != null -> exportingLog = null
+            showMigrateLegacyDialog -> showMigrateLegacyDialog = false
+            pendingDeleteTextDoc != null -> pendingDeleteTextDoc = null
+            editingTextDoc != null -> editingTextDoc = null
+            viewingTextDoc != null -> viewingTextDoc = null
+            isSearchOpen -> {
+                isSearchOpen = false
+                searchQuery = ""
+            }
+        }
+    }
+
+    val unifiedFeedItems = remember(logs, encryptedTextItems, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.getDefault())
-        val base = if (q.isEmpty()) {
-            logs
-        } else {
-            logs.filter { log ->
-                log.heading.lowercase(Locale.getDefault()).contains(q) ||
+        val reflectionFeed = logs
+            .filter { log ->
+                if (q.isEmpty()) true
+                else log.heading.lowercase(Locale.getDefault()).contains(q) ||
                     log.plainPreview.lowercase(Locale.getDefault()).contains(q) ||
                     log.dateStamp.lowercase(Locale.getDefault()).contains(q) ||
                     (log.updatedDateStamp ?: "").lowercase(Locale.getDefault()).contains(q) ||
                     extractReadablePreviewText(log).lowercase(Locale.getDefault()).contains(q)
             }
-        }
-        base.sortedWith(
-            compareByDescending<DiaryLog> { it.pinned }
-                .thenByDescending { maxOf(it.updatedAt, it.createdAt) }
+            .map { SecretWritingFeedItem.Reflection(it) }
+
+        val textDocFeed = encryptedTextItems
+            .filter { item ->
+                if (q.isEmpty()) true
+                else item.title.lowercase(Locale.getDefault()).contains(q) ||
+                    item.fileName.lowercase(Locale.getDefault()).contains(q) ||
+                    item.textContent.lowercase(Locale.getDefault()).contains(q)
+            }
+            .map { SecretWritingFeedItem.EncryptedText(it) }
+
+        (reflectionFeed + textDocFeed).sortedWith(
+            compareByDescending<SecretWritingFeedItem> { it.sortPinned }
+                .thenByDescending { it.sortEpoch }
         )
     }
+
+    val activeToast = localToastMessage ?: statusBanner
 
     Box(
         modifier = modifier
@@ -273,70 +351,9 @@ fun SecretWritingScreen(
                 onOpenSettings = onOpenSettings
             )
 
-            // Top Segmented Switcher: Writing & Text | Media Vault
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SecondSpaceSection.entries.forEach { section ->
-                    val selected = activeSection == section
-                    val sectionCount = when (section) {
-                        SecondSpaceSection.WRITING_TEXT -> logs.size + encryptedTextItems.size
-                        SecondSpaceSection.MEDIA_VAULT -> multimediaItemsCount
-                    }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .background(
-                                if (selected) colors.accent.copy(alpha = 0.12f)
-                                else colors.bg
-                            )
-                            .border(
-                                LikkhoHairlineBorder,
-                                if (selected) colors.accent else colors.border,
-                                RectangleShape
-                            )
-                            .clickable { activeSection = section }
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = section.icon,
-                            contentDescription = null,
-                            tint = if (selected) colors.accent else colors.muted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = section.label,
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 12.sp,
-                            color = if (selected) colors.accent else colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = sectionCount.toString(),
-                            fontFamily = LikkhoFontFamilies.Mono,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 10.sp,
-                            color = if (selected) colors.accent else colors.muted,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-            // Processing / Status Banners
-            if (!processingBanner.isNullOrBlank()) {
+            // Processing Banner (Backup / Export / Import)
+            val activeProcessing = processingBanner ?: if (isImportingFiles) "Importing text into Secret Writing..." else null
+            if (!activeProcessing.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -352,7 +369,7 @@ fun SecretWritingScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = processingBanner,
+                        text = activeProcessing,
                         fontFamily = LikkhoFontFamilies.Sans,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -362,147 +379,65 @@ fun SecretWritingScreen(
                 }
             }
 
-            if (activeSection == SecondSpaceSection.MEDIA_VAULT) {
-                SecretMediaVaultScreen(
-                    items = secretMediaItems,
-                    searchQuery = searchQuery,
-                    repository = repository,
-                    onItemsUpdated = onSecretMediaItemsUpdated,
-                    onSystemPickerStateChanged = onSystemPickerStateChanged,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-            } else {
-                // Sub-tabs within Writing & Text: Reflections | Encrypted Text
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.bg)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SecondSpaceWritingSubTab.entries.forEach { subTab ->
-                        val selected = activeWritingSubTab == subTab
-                        val subCount = when (subTab) {
-                            SecondSpaceWritingSubTab.REFLECTIONS -> logs.size
-                            SecondSpaceWritingSubTab.TEXT_FILES -> encryptedTextItems.size
-                        }
-                        Row(
-                            modifier = Modifier
-                                .height(30.dp)
-                                .background(if (selected) colors.accent else colors.surface)
-                                .border(
-                                    LikkhoHairlineBorder,
-                                    if (selected) colors.accentHover else colors.border,
-                                    RectangleShape
-                                )
-                                .clickable { activeWritingSubTab = subTab }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            if (subTab == SecondSpaceWritingSubTab.TEXT_FILES) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Description,
-                                    contentDescription = null,
-                                    tint = if (selected) Color.White else colors.muted,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.MenuBook,
-                                    contentDescription = null,
-                                    tint = if (selected) Color.White else colors.muted,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
-                            Text(
-                                text = subTab.label,
-                                fontFamily = LikkhoFontFamilies.Sans,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 11.sp,
-                                color = if (selected) Color.White else colors.text
-                            )
-                            Text(
-                                text = "$subCount",
-                                style = TextStyle(
-                                    fontFamily = LikkhoFontFamilies.Mono,
-                                    fontSize = 10.sp,
-                                    color = if (selected) Color.White.copy(alpha = 0.9f) else colors.muted,
-                                    fontFeatureSettings = "tnum"
-                                )
-                            )
-                        }
+            if (unifiedFeedItems.isEmpty()) {
+                if (isLoadingLogs) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
-                }
-                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-                if (activeWritingSubTab == SecondSpaceWritingSubTab.TEXT_FILES) {
-                    SecretEncryptedTextFilesSection(
-                        textItems = encryptedTextItems,
-                        searchQuery = searchQuery,
-                        repository = repository,
-                        onItemsUpdated = onSecretMediaItemsUpdated,
-                        onSystemPickerStateChanged = onSystemPickerStateChanged,
+                } else {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                    )
-                } else {
-                    if (sortedAndFilteredLogs.isEmpty()) {
-                        if (isLoadingLogs) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(
-                                    color = colors.accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        } else {
-                            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                                if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
-                                    LegacyDiariesMoveBanner(
-                                        count = legacyPrimaryLogsCount,
-                                        onMoveClick = { showMigrateLegacyDialog = true }
-                                    )
-                                }
-                                SecretWritingEmptyState(
-                                    hasSearchQuery = searchQuery.trim().isNotEmpty(),
-                                    searchQuery = searchQuery
-                                )
-                            }
+                    ) {
+                        if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
+                            LegacyDiariesMoveBanner(
+                                count = legacyPrimaryLogsCount,
+                                onMoveClick = { showMigrateLegacyDialog = true }
+                            )
                         }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentPadding = PaddingValues(bottom = 96.dp)
-                        ) {
-                            if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
-                                item(key = "legacy_migration_banner") {
-                                    LegacyDiariesMoveBanner(
-                                        count = legacyPrimaryLogsCount,
-                                        onMoveClick = { showMigrateLegacyDialog = true }
-                                    )
-                                }
-                            }
+                        SecretWritingEmptyState(
+                            hasSearchQuery = searchQuery.trim().isNotEmpty(),
+                            searchQuery = searchQuery
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(bottom = 96.dp)
+                ) {
+                    if (legacyPrimaryLogsCount > 0 && searchQuery.isBlank()) {
+                        item(key = "legacy_migration_banner") {
+                            LegacyDiariesMoveBanner(
+                                count = legacyPrimaryLogsCount,
+                                onMoveClick = { showMigrateLegacyDialog = true }
+                            )
+                        }
+                    }
 
-                            items(
-                                items = sortedAndFilteredLogs,
-                                key = { it.id }
-                            ) { log ->
+                    items(
+                        items = unifiedFeedItems,
+                        key = { it.stableKey }
+                    ) { entry ->
+                        when (entry) {
+                            is SecretWritingFeedItem.Reflection -> {
+                                val log = entry.log
                                 SecretEntryRow(
                                     log = log,
                                     mediaEngine = mediaEngine,
-                                    isMenuOpen = openMenuLogId == log.id,
+                                    isMenuOpen = openMenuKey == entry.stableKey,
                                     isBusy = isBusy,
                                     onRowClick = {
                                         if (!log.diaryLockPin.isNullOrEmpty()) {
@@ -515,17 +450,17 @@ fun SecretWritingScreen(
                                         }
                                     },
                                     onToggleMenu = {
-                                        openMenuLogId = if (openMenuLogId == log.id) null else log.id
+                                        openMenuKey = if (openMenuKey == entry.stableKey) null else entry.stableKey
                                     },
                                     onDismissMenu = {
-                                        if (openMenuLogId == log.id) openMenuLogId = null
+                                        if (openMenuKey == entry.stableKey) openMenuKey = null
                                     },
                                     onTogglePin = {
-                                        openMenuLogId = null
+                                        openMenuKey = null
                                         onTogglePin(log)
                                     },
                                     onShare = {
-                                        openMenuLogId = null
+                                        openMenuKey = null
                                         if (!log.diaryLockPin.isNullOrEmpty()) {
                                             pendingUnlockRequest = SecretEntryUnlockRequest(
                                                 log = log,
@@ -536,7 +471,7 @@ fun SecretWritingScreen(
                                         }
                                     },
                                     onExport = {
-                                        openMenuLogId = null
+                                        openMenuKey = null
                                         if (!log.diaryLockPin.isNullOrEmpty()) {
                                             pendingUnlockRequest = SecretEntryUnlockRequest(
                                                 log = log,
@@ -547,7 +482,7 @@ fun SecretWritingScreen(
                                         }
                                     },
                                     onDelete = {
-                                        openMenuLogId = null
+                                        openMenuKey = null
                                         if (!log.diaryLockPin.isNullOrEmpty()) {
                                             pendingUnlockRequest = SecretEntryUnlockRequest(
                                                 log = log,
@@ -558,28 +493,113 @@ fun SecretWritingScreen(
                                         }
                                     }
                                 )
-                                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                            }
+
+                            is SecretWritingFeedItem.EncryptedText -> {
+                                val doc = entry.item
+                                SecretEncryptedTextRow(
+                                    item = doc,
+                                    isMenuOpen = openMenuKey == entry.stableKey,
+                                    onRowClick = { viewingTextDoc = doc },
+                                    onToggleMenu = {
+                                        openMenuKey = if (openMenuKey == entry.stableKey) null else entry.stableKey
+                                    },
+                                    onDismissMenu = {
+                                        if (openMenuKey == entry.stableKey) openMenuKey = null
+                                    },
+                                    onCopy = {
+                                        openMenuKey = null
+                                        if (doc.textContent.isNotEmpty()) {
+                                            clipboard.setText(AnnotatedString(doc.textContent))
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            localToastMessage = "Copied \"${doc.title.ifBlank { "Text" }}\"."
+                                        } else {
+                                            localToastMessage = "Document is empty."
+                                        }
+                                    },
+                                    onEdit = {
+                                        openMenuKey = null
+                                        editingTextDoc = doc
+                                    },
+                                    onTogglePin = {
+                                        openMenuKey = null
+                                        val updated = doc.copy(
+                                            pinned = !doc.pinned,
+                                            updatedAt = System.currentTimeMillis()
+                                        )
+                                        scope.launch {
+                                            val refreshed = withContext(Dispatchers.IO) {
+                                                repository.upsertSecretMediaItem(VaultMode.DECOY, updated)
+                                            }
+                                            onSecretMediaItemsUpdated(refreshed)
+                                        }
+                                    },
+                                    onDelete = {
+                                        openMenuKey = null
+                                        pendingDeleteTextDoc = doc
+                                    }
+                                )
                             }
                         }
+                        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
                     }
                 }
             }
         }
 
         LikkhoFloatingToast(
-            message = statusBanner,
-            bottomPadding = 84.dp,
-            onDismiss = onDismissStatusBanner
+            message = activeToast,
+            bottomPadding = 86.dp,
+            onDismiss = {
+                localToastMessage = null
+                onDismissStatusBanner()
+            }
         )
 
-        // Floating Rectangular "+ Write" Button (shown only on Reflections tab)
-        if (activeSection == SecondSpaceSection.WRITING_TEXT &&
-            activeWritingSubTab == SecondSpaceWritingSubTab.REFLECTIONS
+        // Floating Bottom-Right Actions: Import (any text/code) + Write (reflection)
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 20.dp, bottom = 24.dp)
+                    .height(50.dp)
+                    .shadow(6.dp, RectangleShape)
+                    .background(colors.surface)
+                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                    .clickable(enabled = !isImportingFiles) {
+                        onSystemPickerStateChanged(true)
+                        runCatching {
+                            textFilePickerLauncher.launch(arrayOf("*/*"))
+                        }.onFailure {
+                            onSystemPickerStateChanged(false)
+                            localToastMessage = "Unable to open file picker."
+                        }
+                    }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.UploadFile,
+                    contentDescription = "Import text or code file",
+                    tint = colors.accent,
+                    modifier = Modifier.size(19.dp)
+                )
+                Text(
+                    text = "Import",
+                    fontFamily = LikkhoFontFamilies.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = colors.text
+                )
+            }
+
+            Row(
+                modifier = Modifier
                     .height(50.dp)
                     .shadow(6.dp, RectangleShape)
                     .background(colors.accent)
@@ -643,6 +663,83 @@ fun SecretWritingScreen(
                 onExportEntry(targetLog, fmt)
             }
         )
+    }
+
+    viewingTextDoc?.let { activeDoc ->
+        SecretTextDocumentViewerDialog(
+            item = activeDoc,
+            onDismiss = { viewingTextDoc = null },
+            onCopy = {
+                clipboard.setText(AnnotatedString(activeDoc.textContent))
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                localToastMessage = "Copied \"${activeDoc.title.ifBlank { "Document" }}\"."
+            },
+            onEdit = {
+                viewingTextDoc = null
+                editingTextDoc = activeDoc
+            }
+        )
+    }
+
+    editingTextDoc?.let { activeDoc ->
+        SecretTextDocumentEditorDialog(
+            initialItem = activeDoc,
+            onDismiss = { editingTextDoc = null },
+            onSave = { savedDoc ->
+                editingTextDoc = null
+                scope.launch {
+                    val refreshed = withContext(Dispatchers.IO) {
+                        repository.upsertSecretMediaItem(VaultMode.DECOY, savedDoc)
+                    }
+                    onSecretMediaItemsUpdated(refreshed)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    localToastMessage = "Updated \"${savedDoc.title}\"."
+                }
+            }
+        )
+    }
+
+    pendingDeleteTextDoc?.let { targetDoc ->
+        LikkhoHairlineDialog(
+            onDismissRequest = { pendingDeleteTextDoc = null },
+            title = "Delete Document?",
+            leadingIcon = Icons.Outlined.WarningAmber,
+            leadingIconTint = colors.crimson,
+            borderColor = colors.crimson,
+            titleColor = colors.crimson,
+            maxWidth = 380.dp,
+            footer = {
+                LikkhoDialogOutlineButton(
+                    text = "Cancel",
+                    onClick = { pendingDeleteTextDoc = null }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                LikkhoDialogPrimaryButton(
+                    text = "Delete",
+                    bgColor = colors.crimson,
+                    leadingIcon = Icons.Outlined.DeleteOutline,
+                    onClick = {
+                        val toDelete = targetDoc
+                        pendingDeleteTextDoc = null
+                        scope.launch {
+                            val remaining = withContext(Dispatchers.IO) {
+                                repository.deleteSecretMediaItem(VaultMode.DECOY, toDelete.id, pruneFiles = false)
+                            }
+                            onSecretMediaItemsUpdated(remaining)
+                            localToastMessage = "Deleted \"${toDelete.title.ifBlank { "Document" }}\"."
+                        }
+                    }
+                )
+            }
+        ) {
+            Text(
+                text = "Are you sure you want to permanently delete \"${targetDoc.title.ifBlank { "Document" }}\" from Secret Writing?",
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                color = colors.text
+            )
+        }
     }
 
     if (showMigrateLegacyDialog) {
@@ -801,7 +898,7 @@ private fun SecretWritingHeaderBar(
                     ) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Search reflections...",
+                                text = "Search logs & documents...",
                                 fontFamily = LikkhoFontFamilies.Sans,
                                 fontSize = 12.sp,
                                 color = colors.muted
@@ -962,12 +1059,13 @@ private fun SecretWritingEmptyState(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = if (hasSearchQuery) {
-                "No entry contains \"$searchQuery\"."
+                "No reflection or document contains \"$searchQuery\"."
             } else {
-                "Tap Write below for distraction-free private reflections."
+                "Tap Write for private reflections, or Import to store any text or code file encrypted."
             },
             fontFamily = LikkhoFontFamilies.Sans,
             fontSize = 12.sp,
+            lineHeight = 18.sp,
             color = colors.muted,
             textAlign = TextAlign.Center
         )
@@ -1279,6 +1377,481 @@ private fun SecretEntryRow(
                     onClick = onDelete
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SecretEncryptedTextRow(
+    item: SecretVaultMediaItem,
+    isMenuOpen: Boolean,
+    onRowClick: () -> Unit,
+    onToggleMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: () -> Unit,
+    onTogglePin: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val extBadge = remember(item.fileName) {
+        val ext = item.fileName.substringAfterLast('.', "").trim().uppercase(Locale.ENGLISH)
+        when {
+            ext.isNotEmpty() && ext != item.fileName.uppercase(Locale.ENGLISH) && ext.length <= 5 -> ext
+            else -> "TXT"
+        }
+    }
+    val epoch = item.updatedAt.takeIf { it > 0L } ?: item.createdAt
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onRowClick() }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1:1 Editorial File Extension Badge
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .background(colors.surface)
+                .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.55f), RectangleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = extBadge,
+                fontFamily = LikkhoFontFamilies.Mono,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (extBadge.length >= 4) 10.sp else 12.sp,
+                color = colors.accent,
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (item.pinned) {
+                    Icon(
+                        imageVector = Icons.Outlined.PushPin,
+                        contentDescription = "Pinned",
+                        tint = colors.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = "Encrypted Document",
+                    tint = colors.accent,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = item.title.ifBlank { "Encrypted Text" },
+                    fontFamily = LikkhoFontFamilies.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = colors.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (item.textContent.isNotBlank()) {
+                Text(
+                    text = item.textContent.trim(),
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = colors.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "${formatSecretShortDate(epoch)} · ${formatSecretShortTime(epoch)}",
+                    style = TextStyle(
+                        fontFamily = LikkhoTheme.dateTimeFont,
+                        fontSize = 10.sp,
+                        color = colors.muted,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "· ${item.textContent.length} ch · ${formatSecretDocSize(item.fileSizeBytes)}",
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontSize = 10.sp,
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 3-Dots Dropdown Menu
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clickable { onToggleMenu() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreVert,
+                    contentDescription = "Document options",
+                    tint = colors.muted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            DropdownMenu(
+                expanded = isMenuOpen,
+                onDismissRequest = onDismissMenu,
+                shape = RectangleShape,
+                containerColor = colors.bg,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                border = BorderStroke(LikkhoHairlineBorder, colors.border),
+                modifier = Modifier.widthIn(min = 176.dp)
+            ) {
+                DropdownMenuItem(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(40.dp),
+                    text = {
+                        Text(
+                            text = "View Document",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.text
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Visibility,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    onClick = {
+                        onDismissMenu()
+                        onRowClick()
+                    }
+                )
+                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                DropdownMenuItem(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(40.dp),
+                    text = {
+                        Text(
+                            text = "Copy Text / Code",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.text
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    onClick = onCopy
+                )
+                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                DropdownMenuItem(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(40.dp),
+                    text = {
+                        Text(
+                            text = "Edit",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.text
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    onClick = onEdit
+                )
+                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                DropdownMenuItem(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(40.dp),
+                    text = {
+                        Text(
+                            text = if (item.pinned) "Unpin from Top" else "Pin to Top",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.text
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.PushPin,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    onClick = onTogglePin
+                )
+                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                DropdownMenuItem(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(40.dp),
+                    text = {
+                        Text(
+                            text = "Delete",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.crimson
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = colors.crimson,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    onClick = onDelete
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecretTextDocumentViewerDialog(
+    item: SecretVaultMediaItem,
+    onDismiss: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    var wrapLines by remember(item.id) { mutableStateOf(true) }
+
+    LikkhoHairlineDialog(
+        onDismissRequest = onDismiss,
+        title = item.title.ifBlank { "Encrypted Document" },
+        subtitle = buildString {
+            if (item.fileName.isNotBlank()) append("${item.fileName} · ")
+            append("${item.textContent.length} chars · AES-256-GCM")
+        },
+        leadingIcon = Icons.Outlined.Lock,
+        maxWidth = 540.dp,
+        maxHeight = 680.dp,
+        scrollableBody = false,
+        headerTrailing = {
+            Box(
+                modifier = Modifier
+                    .height(28.dp)
+                    .background(colors.bg)
+                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                    .clickable { wrapLines = !wrapLines }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (wrapLines) "WRAP" else "RAW",
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    color = colors.accent
+                )
+            }
+        },
+        footer = {
+            LikkhoDialogOutlineButton(
+                text = "Copy",
+                leadingIcon = Icons.Outlined.ContentCopy,
+                onClick = onCopy
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LikkhoDialogOutlineButton(
+                text = "Edit",
+                leadingIcon = Icons.Outlined.Edit,
+                onClick = onEdit
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LikkhoDialogPrimaryButton(
+                text = "Close",
+                onClick = onDismiss
+            )
+        }
+    ) {
+        val baseModifier = Modifier
+            .fillMaxWidth()
+            .weight(1f, fill = false)
+            .background(colors.surface)
+            .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+            .verticalScroll(rememberScrollState())
+            .let { mod ->
+                if (wrapLines) mod else mod.horizontalScroll(rememberScrollState())
+            }
+            .padding(12.dp)
+
+        Box(modifier = baseModifier) {
+            Text(
+                text = item.textContent.ifBlank { "(Empty document)" },
+                fontFamily = LikkhoFontFamilies.Mono,
+                fontSize = 12.sp,
+                lineHeight = 19.sp,
+                color = colors.text
+            )
+        }
+    }
+}
+
+@Composable
+private fun SecretTextDocumentEditorDialog(
+    initialItem: SecretVaultMediaItem,
+    onDismiss: () -> Unit,
+    onSave: (SecretVaultMediaItem) -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    var title by remember(initialItem.id) { mutableStateOf(initialItem.title) }
+    var body by remember(initialItem.id) { mutableStateOf(initialItem.textContent) }
+
+    LikkhoHairlineDialog(
+        onDismissRequest = onDismiss,
+        title = "Edit Document",
+        subtitle = initialItem.fileName.ifBlank { "ENCRYPTED TEXT" },
+        leadingIcon = Icons.Outlined.Lock,
+        maxWidth = 540.dp,
+        maxHeight = 680.dp,
+        footer = {
+            LikkhoDialogOutlineButton(text = "Cancel", onClick = onDismiss)
+            Spacer(modifier = Modifier.width(8.dp))
+            LikkhoDialogPrimaryButton(
+                text = "Save Encrypted",
+                enabled = title.trim().isNotEmpty() || body.trim().isNotEmpty(),
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    val cleanTitle = title.trim().ifBlank { "Encrypted Text" }
+                    val byteLen = body.toByteArray(Charsets.UTF_8).size.toLong()
+                    val saved = initialItem.copy(
+                        title = cleanTitle,
+                        fileName = initialItem.fileName.ifBlank { "$cleanTitle.txt" },
+                        fileSizeBytes = byteLen,
+                        textContent = body,
+                        isEncryptedText = true,
+                        updatedAt = now
+                    )
+                    onSave(saved)
+                }
+            )
+        }
+    ) {
+        Text(
+            text = "TITLE",
+            fontFamily = LikkhoFontFamilies.Mono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp,
+            color = colors.muted
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(colors.surface)
+                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (title.isEmpty()) {
+                Text(
+                    text = "Document title...",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 12.sp,
+                    color = colors.muted
+                )
+            }
+            BasicTextField(
+                value = title,
+                onValueChange = { title = it },
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontFamily = LikkhoFontFamilies.Serif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = colors.text
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = ImeAction.Next
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Text(
+            text = "CONTENT / CODE",
+            fontFamily = LikkhoFontFamilies.Mono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp,
+            color = colors.muted
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 200.dp, max = 360.dp)
+                .background(colors.surface)
+                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                .padding(10.dp)
+        ) {
+            if (body.isEmpty()) {
+                Text(
+                    text = "Text or source code...",
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontSize = 12.sp,
+                    color = colors.muted
+                )
+            }
+            BasicTextField(
+                value = body,
+                onValueChange = { body = it },
+                textStyle = TextStyle(
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = colors.text
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp)
+                    .verticalScroll(rememberScrollState())
+            )
         }
     }
 }
@@ -1623,4 +2196,12 @@ private fun formatSecretShortDate(epochMs: Long): String {
 private fun formatSecretShortTime(epochMs: Long): String {
     if (epochMs <= 0L) return ""
     return SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date(epochMs))
+}
+
+private fun formatSecretDocSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.ENGLISH, "%.1f KB", kb)
+    return String.format(Locale.ENGLISH, "%.1f MB", kb / 1024.0)
 }

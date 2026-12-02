@@ -983,7 +983,7 @@ fun BackedUpDiariesScreen(
                     text = buildString {
                         append("$totalCount ${if (totalCount == 1) "entry" else "entries"}")
                         if (vaultMode == VaultMode.DECOY && secretMediaCount > 0) {
-                            append(" · $secretMediaCount vault files")
+                            append(" · $secretMediaCount encrypted docs")
                         }
                     },
                     fontFamily = LikkhoFontFamilies.Mono,

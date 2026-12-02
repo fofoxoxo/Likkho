@@ -852,12 +852,38 @@ class NativeVaultRepository(context: Context) {
             }
 
             val now = System.currentTimeMillis()
-            val cleanTitle = displayName.substringBeforeLast('.', displayName)
-                .ifBlank { "${resolvedType.displayLabel} ${now % 10_000}" }
+            val cleanTitle = run {
+                val trimmed = displayName.trim()
+                if (trimmed.isEmpty()) {
+                    "${resolvedType.displayLabel} ${now % 10_000}"
+                } else if (trimmed.startsWith(".") && trimmed.indexOf('.', 1) < 0) {
+                    trimmed
+                } else {
+                    trimmed.substringBeforeLast('.', trimmed).ifBlank { trimmed }
+                }
+            }
 
             if (resolvedType == SecretMediaType.TEXT) {
+                val rawExt = displayName.substringAfterLast('.', "").lowercase()
+                val knownBinaryExts = setOf(
+                    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "ico",
+                    "mp4", "mkv", "mov", "avi", "webm", "3gp", "flv", "wmv",
+                    "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "wma",
+                    "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
+                    "apk", "aab", "exe", "dll", "so", "dex", "class", "jar", "bin",
+                    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+                    "db", "sqlite", "sqlite3", "likkho"
+                )
+                if (mime.startsWith("image/") ||
+                    mime.startsWith("video/") ||
+                    mime.startsWith("audio/") ||
+                    rawExt in knownBinaryExts
+                ) {
+                    return null
+                }
+
                 val textBytes = resolver.openInputStream(uri)?.use { inp ->
-                    val cap = 2 * 1024 * 1024 // 2 MB cap for inline encrypted text notes
+                    val cap = 2 * 1024 * 1024 // 2 MB cap for inline encrypted text/code documents
                     val baos = java.io.ByteArrayOutputStream()
                     val buf = ByteArray(16_384)
                     var total = 0
@@ -874,7 +900,31 @@ class NativeVaultRepository(context: Context) {
                     baos.toByteArray()
                 } ?: return null
 
-                val textBody = String(textBytes, StandardCharsets.UTF_8)
+                val hasUtf16BeBom = textBytes.size >= 2 &&
+                    textBytes[0] == 0xFE.toByte() && textBytes[1] == 0xFF.toByte()
+                val hasUtf16LeBom = textBytes.size >= 2 &&
+                    textBytes[0] == 0xFF.toByte() && textBytes[1] == 0xFE.toByte()
+
+                if (!hasUtf16BeBom && !hasUtf16LeBom) {
+                    val probeLen = minOf(textBytes.size, 8192)
+                    for (i in 0 until probeLen) {
+                        if (textBytes[i] == 0.toByte()) {
+                            return null
+                        }
+                    }
+                }
+
+                val textBody = when {
+                    hasUtf16BeBom -> String(textBytes, 2, textBytes.size - 2, Charsets.UTF_16BE)
+                    hasUtf16LeBom -> String(textBytes, 2, textBytes.size - 2, Charsets.UTF_16LE)
+                    textBytes.size >= 3 &&
+                        textBytes[0] == 0xEF.toByte() &&
+                        textBytes[1] == 0xBB.toByte() &&
+                        textBytes[2] == 0xBF.toByte() ->
+                        String(textBytes, 3, textBytes.size - 3, StandardCharsets.UTF_8)
+                    else -> String(textBytes, StandardCharsets.UTF_8)
+                }
+
                 return SecretVaultMediaItem(
                     id = "${SECRET_MEDIA_ID_PREFIX}${now}_${java.util.UUID.randomUUID().toString().take(8)}",
                     title = cleanTitle,
