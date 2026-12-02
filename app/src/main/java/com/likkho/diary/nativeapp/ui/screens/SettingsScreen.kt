@@ -3104,6 +3104,7 @@ private fun LegalAndAboutSubScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
 

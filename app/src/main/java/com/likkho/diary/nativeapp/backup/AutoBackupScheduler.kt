@@ -48,7 +48,7 @@ class AutoBackupWorker(
 
     override suspend fun doWork(): Result {
         val rawMode = inputData.getString(AutoBackupScheduler.KEY_VAULT_MODE)
-        val vaultMode = VaultMode.fromWireValue(rawMode)
+        val vaultMode = VaultMode.fromWire(rawMode)
         val outcome = AutoBackupScheduler.runAutoBackupNow(
             context = applicationContext,
             mode = vaultMode,
