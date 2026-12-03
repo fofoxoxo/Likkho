@@ -1,6 +1,5 @@
 package com.likkho.diary.nativeapp.ui.screens
 
-import android.app.DatePickerDialog
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
@@ -11,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -124,6 +122,7 @@ import com.likkho.diary.nativeapp.model.VaultBackupBundle
 import com.likkho.diary.nativeapp.model.VaultConfig
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.notifications.TodoNotificationScheduler
+import com.likkho.diary.nativeapp.ui.components.LikkhoDatePickerDialog
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
@@ -185,7 +184,6 @@ private val HOMEPAGE_TIME_FORMAT_OPTIONS = listOf(
     "hh:mm:ss a" to "12h · 05:52:07 PM",
     "HH:mm:ss" to "24h · 17:52:07"
 )
-private val DAYS_COUNTER_PRESETS = listOf(7, 21, 30, 60, 90)
 
 private fun formatTodoRetentionLabel(days: Int): String = when (days) {
     0 -> "Never"
@@ -254,7 +252,8 @@ fun SettingsScreen(
     var showDateFormatDialog by remember { mutableStateOf(false) }
     var showTimeFormatDialog by remember { mutableStateOf(false) }
     var showDaysCounterDialog by remember { mutableStateOf(false) }
-    var showCustomDaysDialog by remember { mutableStateOf(false) }
+    var showStartDatePicker by remember { mutableStateOf(false) }
+    var showEndDatePicker by remember { mutableStateOf(false) }
     var showTodoRetentionDialog by remember { mutableStateOf(false) }
 
     // Passcode setup dialog state (supports both Everyday vault PIN and Secret Writing PIN / 10s-hold covert gesture)
@@ -409,50 +408,11 @@ fun SettingsScreen(
     }
 
     fun openStartDatePicker() {
-        val cal = Calendar.getInstance().apply { timeInMillis = daysCounterStartMs }
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                val chosen = Calendar.getInstance().apply {
-                    set(year, month, dayOfMonth, 0, 0, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                repository.setDaysCounterStartDateMs(chosen)
-                daysCounterStartMs = repository.getDaysCounterStartDateMs()
-                onHomepageClockSettingsChanged()
-                statusToast = "Counter start date updated."
-            },
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH),
-            cal.get(Calendar.DAY_OF_MONTH)
-        ).show()
+        showStartDatePicker = true
     }
 
     fun openEndDatePicker() {
-        val baseCal = Calendar.getInstance().apply {
-            timeInMillis = daysCounterStartMs
-            add(Calendar.DAY_OF_YEAR, daysCounterTargetDays.coerceAtLeast(1))
-        }
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                val endCal = Calendar.getInstance().apply {
-                    set(year, month, dayOfMonth, 0, 0, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                val diff = ((endCal - daysCounterStartMs).toDouble() / 86_400_000.0).roundToLong().toInt()
-                val clamped = diff.coerceAtLeast(1)
-                repository.setDaysCounterMode(NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL)
-                repository.setDaysCounterTargetDays(clamped)
-                daysCounterMode = NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL
-                daysCounterTargetDays = clamped
-                onHomepageClockSettingsChanged()
-                statusToast = "Counting for $clamped ${if (clamped == 1) "day" else "days"}."
-            },
-            baseCal.get(Calendar.YEAR),
-            baseCal.get(Calendar.MONTH),
-            baseCal.get(Calendar.DAY_OF_MONTH)
-        ).show()
+        showEndDatePicker = true
     }
 
     when (currentSubPage) {
@@ -538,9 +498,10 @@ fun SettingsScreen(
 
     BackHandler {
         when {
+            showStartDatePicker -> showStartDatePicker = false
+            showEndDatePicker -> showEndDatePicker = false
             showAutoBackupDialog -> showAutoBackupDialog = false
             showPasscodeDialog -> showPasscodeDialog = false
-            showCustomDaysDialog -> showCustomDaysDialog = false
             showDaysCounterDialog -> showDaysCounterDialog = false
             showDateFormatDialog -> showDateFormatDialog = false
             showTimeFormatDialog -> showTimeFormatDialog = false
@@ -1266,6 +1227,19 @@ fun SettingsScreen(
                 SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(daysCounterStartMs))
             }
         }
+        val daysCounterEndMs = remember(daysCounterStartMs, daysCounterTargetDays) {
+            Calendar.getInstance().apply {
+                timeInMillis = daysCounterStartMs
+                add(Calendar.DAY_OF_YEAR, daysCounterTargetDays.coerceAtLeast(1))
+            }.timeInMillis
+        }
+        val dialogEndFormatted = remember(daysCounterEndMs, dateFormatPattern) {
+            runCatching {
+                SimpleDateFormat(dateFormatPattern, Locale.ENGLISH).format(Date(daysCounterEndMs))
+            }.getOrElse {
+                SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(daysCounterEndMs))
+            }
+        }
         LikkhoHairlineDialog(
             onDismissRequest = { showDaysCounterDialog = false },
             title = "Days Counter",
@@ -1440,87 +1414,48 @@ fun SettingsScreen(
                 }
 
                 if (daysCounterMode == NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline)
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "COUNT DURATION ($daysCounterTargetDays DAYS)",
+                                text = "END DATE ($daysCounterTargetDays ${if (daysCounterTargetDays == 1) "DAY" else "DAYS"})",
                                 fontFamily = LikkhoFontFamilies.Mono,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
                                 color = colors.muted
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Pick End Date",
+                                text = dialogEndFormatted,
+                                fontFamily = LikkhoTheme.dateTimeFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = colors.text
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .background(colors.accent.copy(alpha = 0.12f))
+                                .border(1.dp, colors.accent)
+                                .clickable { openEndDatePicker() }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Pick Date",
                                 fontFamily = LikkhoFontFamilies.Sans,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 11.sp,
-                                color = colors.accent,
-                                modifier = Modifier.clickable { openEndDatePicker() }
+                                color = colors.accent
                             )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            DAYS_COUNTER_PRESETS.forEach { preset ->
-                                val selected = daysCounterTargetDays == preset
-                                Box(
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .background(
-                                            if (selected) colors.accent.copy(alpha = 0.12f)
-                                            else colors.surface
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (selected) colors.accent else colors.border
-                                        )
-                                        .clickable {
-                                            repository.setDaysCounterTargetDays(preset)
-                                            daysCounterTargetDays = preset
-                                            onHomepageClockSettingsChanged()
-                                        }
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "${preset}d",
-                                        fontFamily = LikkhoFontFamilies.Mono,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 11.sp,
-                                        color = if (selected) colors.accent else colors.text
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .background(
-                                        if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) colors.accent.copy(alpha = 0.12f)
-                                        else colors.surface
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) colors.accent else colors.border
-                                    )
-                                    .clickable { showCustomDaysDialog = true }
-                                    .padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) "Custom (${daysCounterTargetDays}d)" else "Custom",
-                                    fontFamily = LikkhoFontFamilies.Sans,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp,
-                                    color = if (daysCounterTargetDays !in DAYS_COUNTER_PRESETS) colors.accent else colors.text
-                                )
-                            }
                         }
                     }
                 }
@@ -1619,18 +1554,68 @@ fun SettingsScreen(
         }
     }
 
-    // ==================== Custom Days Target Dialog ====================
-    if (showCustomDaysDialog) {
-        CustomDaysTargetDialog(
-            initialDays = daysCounterTargetDays,
-            onConfirm = { newDays ->
-                repository.setDaysCounterTargetDays(newDays)
-                daysCounterTargetDays = newDays
+    // ==================== Custom Days Counter Date Pickers ====================
+    if (showStartDatePicker) {
+        val startCal = remember(daysCounterStartMs) {
+            Calendar.getInstance().apply { timeInMillis = daysCounterStartMs }
+        }
+        LikkhoDatePickerDialog(
+            initialYear = startCal.get(Calendar.YEAR),
+            initialMonth = startCal.get(Calendar.MONTH),
+            initialDayOfMonth = startCal.get(Calendar.DAY_OF_MONTH),
+            title = "Pick Start Date",
+            subtitle = "DAYS COUNTER START",
+            onDismiss = { showStartDatePicker = false },
+            onConfirm = { year, month, dayOfMonth ->
+                val chosen = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                repository.setDaysCounterStartDateMs(chosen)
+                daysCounterStartMs = repository.getDaysCounterStartDateMs()
                 onHomepageClockSettingsChanged()
-                showCustomDaysDialog = false
-                statusToast = "Target count set to $newDays ${if (newDays == 1) "day" else "days"}."
-            },
-            onDismiss = { showCustomDaysDialog = false }
+                showStartDatePicker = false
+                statusToast = "Counter start date updated."
+            }
+        )
+    }
+
+    if (showEndDatePicker) {
+        val baseCal = remember(daysCounterStartMs, daysCounterTargetDays) {
+            Calendar.getInstance().apply {
+                timeInMillis = daysCounterStartMs
+                add(Calendar.DAY_OF_YEAR, daysCounterTargetDays.coerceAtLeast(1))
+            }
+        }
+        val minEndMs = remember(daysCounterStartMs) {
+            Calendar.getInstance().apply {
+                timeInMillis = daysCounterStartMs
+                add(Calendar.DAY_OF_YEAR, 1)
+            }.timeInMillis
+        }
+        LikkhoDatePickerDialog(
+            initialYear = baseCal.get(Calendar.YEAR),
+            initialMonth = baseCal.get(Calendar.MONTH),
+            initialDayOfMonth = baseCal.get(Calendar.DAY_OF_MONTH),
+            title = "Pick End Date",
+            subtitle = "DAYS COUNTER TARGET",
+            minDateMs = minEndMs,
+            onDismiss = { showEndDatePicker = false },
+            onConfirm = { year, month, dayOfMonth ->
+                val endCal = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                val diff = ((endCal - daysCounterStartMs).toDouble() / 86_400_000.0).roundToLong().toInt()
+                val clamped = diff.coerceIn(1, 36500)
+                repository.setDaysCounterMode(NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL)
+                repository.setDaysCounterTargetDays(clamped)
+                daysCounterMode = NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL
+                daysCounterTargetDays = clamped
+                onHomepageClockSettingsChanged()
+                showEndDatePicker = false
+                statusToast = "Counting for $clamped ${if (clamped == 1) "day" else "days"}."
+            }
         )
     }
 
@@ -2696,86 +2681,6 @@ private fun EverydayVaultSubScreen(
                 .fillMaxWidth()
                 .weight(1f)
         )
-    }
-}
-
-@Composable
-private fun CustomDaysTargetDialog(
-    initialDays: Int,
-    onConfirm: (Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = LikkhoTheme.colors
-    var input by remember { mutableStateOf(initialDays.toString()) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    LikkhoHairlineDialog(
-        onDismissRequest = onDismiss,
-        title = "Set Target Days",
-        leadingIcon = Icons.Outlined.EventNote,
-        maxWidth = 360.dp,
-        footer = {
-            LikkhoDialogOutlineButton(
-                text = "Cancel",
-                onClick = onDismiss
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            LikkhoDialogPrimaryButton(
-                text = "Save",
-                onClick = {
-                    val parsed = input.trim().toIntOrNull()
-                    if (parsed == null || parsed < 1 || parsed > 36500) {
-                        errorMsg = "Enter a number between 1 and 36500."
-                    } else {
-                        onConfirm(parsed)
-                    }
-                }
-            )
-        }
-    ) {
-        if (!errorMsg.isNullOrBlank()) {
-            Text(
-                text = errorMsg!!,
-                fontFamily = LikkhoFontFamilies.Sans,
-                fontSize = 12.sp,
-                color = colors.crimson
-            )
-        }
-        Text(
-            text = "How many days do you want the counter to run?",
-            fontFamily = LikkhoFontFamilies.Sans,
-            fontSize = 12.sp,
-            color = colors.muted
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .background(colors.surface)
-                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                .padding(horizontal = 12.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            BasicTextField(
-                value = input,
-                onValueChange = { next ->
-                    if (next.length <= 5 && next.all { it.isDigit() }) {
-                        input = next
-                        errorMsg = null
-                    }
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                textStyle = TextStyle(
-                    fontFamily = LikkhoFontFamilies.Mono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = colors.text
-                ),
-                cursorBrush = SolidColor(colors.accent),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
     }
 }
 

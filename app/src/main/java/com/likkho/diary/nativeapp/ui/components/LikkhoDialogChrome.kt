@@ -78,6 +78,7 @@ fun LikkhoHairlineDialog(
     maxHeight: Dp = 640.dp,
     scrollableBody: Boolean = true,
     bodyPadding: Dp = 14.dp,
+    zIndex: Float = 100f,
     headerTrailing: (@Composable RowScope.() -> Unit)? = null,
     footer: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -94,7 +95,7 @@ fun LikkhoHairlineDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(100f)
+            .zIndex(zIndex)
             .background(Color.Black.copy(alpha = 0.54f))
     ) {
         // Scrim touch/drag blocker over the dimmed underlying page and system bar regions

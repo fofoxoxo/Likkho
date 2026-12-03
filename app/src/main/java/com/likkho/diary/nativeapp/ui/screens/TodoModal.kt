@@ -1,8 +1,5 @@
 package com.likkho.diary.nativeapp.ui.screens
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
-import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,7 +40,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -52,10 +49,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.likkho.diary.nativeapp.model.TodoItem
+import com.likkho.diary.nativeapp.ui.components.LikkhoDatePickerDialog
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
+import com.likkho.diary.nativeapp.ui.components.LikkhoTimePickerDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import java.text.SimpleDateFormat
@@ -77,7 +76,6 @@ fun TodoModal(
     onSave: (TodoItem) -> Unit
 ) {
     val colors = LikkhoTheme.colors
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val titleFocusRequester = remember { FocusRequester() }
 
@@ -103,43 +101,18 @@ fun TodoModal(
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    var showDueDatePicker by remember { mutableStateOf(false) }
+    var showDueTimePicker by remember { mutableStateOf(false) }
+    var pendingYear by remember { mutableIntStateOf(0) }
+    var pendingMonth by remember { mutableIntStateOf(0) }
+    var pendingDay by remember { mutableIntStateOf(1) }
+
     LaunchedEffect(Unit) {
         titleFocusRequester.requestFocus()
     }
 
     fun openDueDateTimePicker() {
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = dueAtMs ?: (System.currentTimeMillis() + 60 * 60 * 1000L)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                val is24Hour = DateFormat.is24HourFormat(context)
-                TimePickerDialog(
-                    context,
-                    { _, hourOfDay, minute ->
-                        val picked = Calendar.getInstance().apply {
-                            set(Calendar.YEAR, year)
-                            set(Calendar.MONTH, month)
-                            set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                            set(Calendar.HOUR_OF_DAY, hourOfDay)
-                            set(Calendar.MINUTE, minute)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        dueAtMs = picked.timeInMillis
-                    },
-                    cal.get(Calendar.HOUR_OF_DAY),
-                    cal.get(Calendar.MINUTE),
-                    is24Hour
-                ).show()
-            },
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH),
-            cal.get(Calendar.DAY_OF_MONTH)
-        ).show()
+        showDueDatePicker = true
     }
 
     fun submitTodo() {
@@ -450,5 +423,62 @@ fun TodoModal(
                 )
             }
         }
+    }
+
+    if (showDueDatePicker) {
+        val base = remember(dueAtMs) {
+            Calendar.getInstance().apply {
+                timeInMillis = dueAtMs ?: (System.currentTimeMillis() + 60 * 60 * 1000L)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        }
+        LikkhoDatePickerDialog(
+            initialYear = base.get(Calendar.YEAR),
+            initialMonth = base.get(Calendar.MONTH),
+            initialDayOfMonth = base.get(Calendar.DAY_OF_MONTH),
+            title = "Due Date",
+            subtitle = "TO-DO ALERT",
+            confirmText = "Next",
+            onDismiss = { showDueDatePicker = false },
+            onConfirm = { year, month, dayOfMonth ->
+                pendingYear = year
+                pendingMonth = month
+                pendingDay = dayOfMonth
+                showDueDatePicker = false
+                showDueTimePicker = true
+            }
+        )
+    }
+
+    if (showDueTimePicker) {
+        val base = remember(dueAtMs) {
+            Calendar.getInstance().apply {
+                timeInMillis = dueAtMs ?: (System.currentTimeMillis() + 60 * 60 * 1000L)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        }
+        LikkhoTimePickerDialog(
+            initialHour24 = base.get(Calendar.HOUR_OF_DAY),
+            initialMinute = base.get(Calendar.MINUTE),
+            title = "Due Time",
+            subtitle = "TO-DO ALERT",
+            confirmText = "Set Alert",
+            onDismiss = { showDueTimePicker = false },
+            onConfirm = { hourOfDay, minute ->
+                val picked = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, pendingYear)
+                    set(Calendar.MONTH, pendingMonth)
+                    set(Calendar.DAY_OF_MONTH, pendingDay)
+                    set(Calendar.HOUR_OF_DAY, hourOfDay)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                dueAtMs = picked.timeInMillis
+                showDueTimePicker = false
+            }
+        )
     }
 }

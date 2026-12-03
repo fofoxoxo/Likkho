@@ -1,8 +1,6 @@
 package com.likkho.diary.nativeapp.ui.screens
 
 import android.Manifest
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -90,11 +88,13 @@ import com.likkho.diary.nativeapp.model.ReminderRepeat
 import com.likkho.diary.nativeapp.model.StandaloneReminder
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.notifications.ReminderAlarmScheduler
+import com.likkho.diary.nativeapp.ui.components.LikkhoDatePickerDialog
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
+import com.likkho.diary.nativeapp.ui.components.LikkhoTimePickerDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import kotlinx.coroutines.Dispatchers
@@ -1044,6 +1044,9 @@ private fun ReminderEditorDialog(
         mutableStateOf(initialReminder?.isCompleted == true)
     }
 
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         if (initialReminder == null) {
             titleFocusRequester.requestFocus()
@@ -1051,56 +1054,11 @@ private fun ReminderEditorDialog(
     }
 
     fun openNativeDatePicker() {
-        val cal = Calendar.getInstance().apply { timeInMillis = triggerAtMs }
-        val themeRes = if (colors.isDark) {
-            android.R.style.Theme_DeviceDefault_Dialog_Alert
-        } else {
-            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-        }
-        DatePickerDialog(
-            context,
-            themeRes,
-            { _, year, month, dayOfMonth ->
-                val updated = Calendar.getInstance().apply {
-                    timeInMillis = triggerAtMs
-                    set(Calendar.YEAR, year)
-                    set(Calendar.MONTH, month)
-                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                triggerAtMs = updated.timeInMillis
-            },
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH),
-            cal.get(Calendar.DAY_OF_MONTH)
-        ).show()
+        showDatePicker = true
     }
 
     fun openNativeTimePicker() {
-        val cal = Calendar.getInstance().apply { timeInMillis = triggerAtMs }
-        val themeRes = if (colors.isDark) {
-            android.R.style.Theme_DeviceDefault_Dialog_Alert
-        } else {
-            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-        }
-        TimePickerDialog(
-            context,
-            themeRes,
-            { _, hourOfDay, minute ->
-                val updated = Calendar.getInstance().apply {
-                    timeInMillis = triggerAtMs
-                    set(Calendar.HOUR_OF_DAY, hourOfDay)
-                    set(Calendar.MINUTE, minute)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                triggerAtMs = updated.timeInMillis
-            },
-            cal.get(Calendar.HOUR_OF_DAY),
-            cal.get(Calendar.MINUTE),
-            android.text.format.DateFormat.is24HourFormat(context)
-        ).show()
+        showTimePicker = true
     }
 
     val isPastSelected = triggerAtMs <= System.currentTimeMillis()
@@ -1461,6 +1419,52 @@ private fun ReminderEditorDialog(
             }
         }
     }
+
+    if (showDatePicker) {
+        val cal = remember(triggerAtMs) { Calendar.getInstance().apply { timeInMillis = triggerAtMs } }
+        LikkhoDatePickerDialog(
+            initialYear = cal.get(Calendar.YEAR),
+            initialMonth = cal.get(Calendar.MONTH),
+            initialDayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
+            title = "Reminder Date",
+            subtitle = "SCHEDULED ALARM",
+            onDismiss = { showDatePicker = false },
+            onConfirm = { year, month, dayOfMonth ->
+                val updated = Calendar.getInstance().apply {
+                    timeInMillis = triggerAtMs
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month)
+                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                triggerAtMs = updated.timeInMillis
+                showDatePicker = false
+            }
+        )
+    }
+
+    if (showTimePicker) {
+        val cal = remember(triggerAtMs) { Calendar.getInstance().apply { timeInMillis = triggerAtMs } }
+        LikkhoTimePickerDialog(
+            initialHour24 = cal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = cal.get(Calendar.MINUTE),
+            title = "Reminder Time",
+            subtitle = "SCHEDULED ALARM",
+            onDismiss = { showTimePicker = false },
+            onConfirm = { hourOfDay, minute ->
+                val updated = Calendar.getInstance().apply {
+                    timeInMillis = triggerAtMs
+                    set(Calendar.HOUR_OF_DAY, hourOfDay)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                triggerAtMs = updated.timeInMillis
+                showTimePicker = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -1470,7 +1474,6 @@ private fun SnoozeReminderDialog(
     onSelectSnoozeMs: (Long, String) -> Unit
 ) {
     val colors = LikkhoTheme.colors
-    val context = LocalContext.current
 
     val options = remember(reminder.id) {
         listOf(
@@ -1482,43 +1485,14 @@ private fun SnoozeReminderDialog(
         )
     }
 
+    var showCustomDatePicker by remember { mutableStateOf(false) }
+    var showCustomTimePicker by remember { mutableStateOf(false) }
+    var pendingSnoozeYear by remember { mutableStateOf(0) }
+    var pendingSnoozeMonth by remember { mutableStateOf(0) }
+    var pendingSnoozeDay by remember { mutableStateOf(1) }
+
     fun pickCustomSnoozeDateTime() {
-        val base = Calendar.getInstance().apply {
-            timeInMillis = maxOf(reminder.triggerAtMs, System.currentTimeMillis() + 15L * 60_000L)
-        }
-        val themeRes = if (colors.isDark) {
-            android.R.style.Theme_DeviceDefault_Dialog_Alert
-        } else {
-            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-        }
-        DatePickerDialog(
-            context,
-            themeRes,
-            { _, year, month, dayOfMonth ->
-                TimePickerDialog(
-                    context,
-                    themeRes,
-                    { _, hourOfDay, minute ->
-                        val picked = Calendar.getInstance().apply {
-                            set(Calendar.YEAR, year)
-                            set(Calendar.MONTH, month)
-                            set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                            set(Calendar.HOUR_OF_DAY, hourOfDay)
-                            set(Calendar.MINUTE, minute)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        onSelectSnoozeMs(picked.timeInMillis, reminder.title.ifBlank { "Reminder" })
-                    },
-                    base.get(Calendar.HOUR_OF_DAY),
-                    base.get(Calendar.MINUTE),
-                    android.text.format.DateFormat.is24HourFormat(context)
-                ).show()
-            },
-            base.get(Calendar.YEAR),
-            base.get(Calendar.MONTH),
-            base.get(Calendar.DAY_OF_MONTH)
-        ).show()
+        showCustomDatePicker = true
     }
 
     LikkhoHairlineDialog(
@@ -1587,6 +1561,59 @@ private fun SnoozeReminderDialog(
                 color = colors.accent
             )
         }
+    }
+
+    if (showCustomDatePicker) {
+        val base = remember(reminder.id) {
+            Calendar.getInstance().apply {
+                timeInMillis = maxOf(reminder.triggerAtMs, System.currentTimeMillis() + 15L * 60_000L)
+            }
+        }
+        LikkhoDatePickerDialog(
+            initialYear = base.get(Calendar.YEAR),
+            initialMonth = base.get(Calendar.MONTH),
+            initialDayOfMonth = base.get(Calendar.DAY_OF_MONTH),
+            title = "Snooze Until Date",
+            subtitle = "CUSTOM SNOOZE",
+            confirmText = "Next",
+            onDismiss = { showCustomDatePicker = false },
+            onConfirm = { year, month, dayOfMonth ->
+                pendingSnoozeYear = year
+                pendingSnoozeMonth = month
+                pendingSnoozeDay = dayOfMonth
+                showCustomDatePicker = false
+                showCustomTimePicker = true
+            }
+        )
+    }
+
+    if (showCustomTimePicker) {
+        val base = remember(reminder.id) {
+            Calendar.getInstance().apply {
+                timeInMillis = maxOf(reminder.triggerAtMs, System.currentTimeMillis() + 15L * 60_000L)
+            }
+        }
+        LikkhoTimePickerDialog(
+            initialHour24 = base.get(Calendar.HOUR_OF_DAY),
+            initialMinute = base.get(Calendar.MINUTE),
+            title = "Snooze Until Time",
+            subtitle = "CUSTOM SNOOZE",
+            confirmText = "Snooze",
+            onDismiss = { showCustomTimePicker = false },
+            onConfirm = { hourOfDay, minute ->
+                showCustomTimePicker = false
+                val picked = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, pendingSnoozeYear)
+                    set(Calendar.MONTH, pendingSnoozeMonth)
+                    set(Calendar.DAY_OF_MONTH, pendingSnoozeDay)
+                    set(Calendar.HOUR_OF_DAY, hourOfDay)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                onSelectSnoozeMs(picked.timeInMillis, reminder.title.ifBlank { "Reminder" })
+            }
+        )
     }
 }
 

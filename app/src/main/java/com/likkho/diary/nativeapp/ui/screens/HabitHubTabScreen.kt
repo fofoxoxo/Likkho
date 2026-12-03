@@ -1,10 +1,8 @@
 package com.likkho.diary.nativeapp.ui.screens
 
 import android.Manifest
-import android.app.TimePickerDialog
 import android.content.pm.PackageManager
 import android.os.Build
-import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -116,6 +114,7 @@ import com.likkho.diary.nativeapp.ui.components.LikkhoDialogPrimaryButton
 import com.likkho.diary.nativeapp.ui.components.LikkhoFloatingToast
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineBorder
 import com.likkho.diary.nativeapp.ui.components.LikkhoHairlineDialog
+import com.likkho.diary.nativeapp.ui.components.LikkhoTimePickerDialog
 import com.likkho.diary.nativeapp.ui.theme.LikkhoFontFamilies
 import com.likkho.diary.nativeapp.ui.theme.LikkhoTheme
 import kotlinx.coroutines.Dispatchers
@@ -3586,7 +3585,6 @@ private fun HabitEditorDialog(
     onRequestDelete: (RecurringTracker) -> Unit
 ) {
     val colors = LikkhoTheme.colors
-    val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
 
     var name by remember(initialTracker?.id) { mutableStateOf(initialTracker?.name ?: "") }
@@ -3621,6 +3619,7 @@ private fun HabitEditorDialog(
     }
     var notes by remember(initialTracker?.id) { mutableStateOf(initialTracker?.notes ?: "") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showTimePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (initialTracker == null) {
@@ -3629,24 +3628,7 @@ private fun HabitEditorDialog(
     }
 
     fun openTimePicker() {
-        val themeRes = if (colors.isDark) {
-            android.R.style.Theme_DeviceDefault_Dialog_Alert
-        } else {
-            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-        }
-        val initHour = reminderHour ?: 8
-        val initMinute = reminderMinute ?: 0
-        TimePickerDialog(
-            context,
-            themeRes,
-            { _, h, m ->
-                reminderHour = h
-                reminderMinute = m
-            },
-            initHour,
-            initMinute,
-            DateFormat.is24HourFormat(context)
-        ).show()
+        showTimePicker = true
     }
 
     fun submit() {
@@ -4163,6 +4145,21 @@ private fun HabitEditorDialog(
             placeholder = "Motivation, vendor info, target...",
             singleLine = false,
             onValueChange = { notes = it }
+        )
+    }
+
+    if (showTimePicker) {
+        LikkhoTimePickerDialog(
+            initialHour24 = reminderHour ?: 8,
+            initialMinute = reminderMinute ?: 0,
+            title = "Habit Reminder Time",
+            subtitle = "DAILY ALARM",
+            onDismiss = { showTimePicker = false },
+            onConfirm = { h, m ->
+                reminderHour = h
+                reminderMinute = m
+                showTimePicker = false
+            }
         )
     }
 }
