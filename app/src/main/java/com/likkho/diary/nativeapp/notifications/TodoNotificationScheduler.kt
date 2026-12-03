@@ -351,10 +351,17 @@ object TodoNotificationScheduler {
         return runCatching {
             val sm = context.getSystemService(ShortcutManager::class.java) ?: return false
             if (!sm.isRequestPinShortcutSupported) return false
-            val launchIntent = Intent(context, NativeMainActivity::class.java).apply {
+            val targetClass = runCatching {
+                Class.forName("com.likkho.diary.nativeapp.TodoOverlayActivity")
+            }.getOrDefault(NativeMainActivity::class.java)
+            val launchIntent = Intent(context, targetClass).apply {
                 action = ACTION_TODO
                 putExtra("action", "todo")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
             }
             val pinInfo = ShortcutInfo.Builder(context, "shortcut_new_todo")
                 .setShortLabel("To-Dos")

@@ -185,6 +185,7 @@ fun QuickNoteModal(
     initialReadOnly: Boolean = false,
     datePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_DATE_FORMAT,
     timePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_TIME_FORMAT,
+    scrimColor: Color = Color.Black.copy(alpha = 0.54f),
     onDismiss: () -> Unit,
     onSave: (QuickNote) -> Unit
 ) {
@@ -262,6 +263,7 @@ fun QuickNoteModal(
         maxWidth = 460.dp,
         maxHeight = 640.dp,
         bodyPadding = 16.dp,
+        scrimColor = scrimColor,
         footer = {
             if (isReadOnly) {
                 LikkhoDialogOutlineButton(

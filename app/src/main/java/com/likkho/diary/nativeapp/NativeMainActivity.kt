@@ -1361,6 +1361,14 @@ class NativeMainActivity : FragmentActivity() {
         }
     }
 
+    fun notifyExternalTodosUpdated(mode: VaultMode, updatedTodos: List<TodoItem>) {
+        mainHandler.post {
+            if (!isLocked && currentVaultMode == mode) {
+                todos = updatedTodos
+            }
+        }
+    }
+
     private fun dismissStandaloneTodoModal() {
         val shouldMinimize = openedFromExternalTodoIntent
         if (shouldMinimize || isLocked) {

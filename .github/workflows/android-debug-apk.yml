@@ -252,7 +252,7 @@ jobs:
                   <intent
                       android:action="com.likkho.diary.ACTION_TODO"
                       android:targetPackage="com.likkho.diary"
-                      android:targetClass="com.likkho.diary.nativeapp.NativeMainActivity" />
+                      android:targetClass="com.likkho.diary.nativeapp.TodoOverlayActivity" />
               </shortcut>
           </shortcuts>
           EOF
@@ -452,9 +452,12 @@ jobs:
           </resources>
           EOF
 
-          # Register QuickNoteOverlayActivity (isolated translucent overlay excluded from Recent Apps)
+          # Register QuickNoteOverlayActivity and TodoOverlayActivity (isolated translucent overlays excluded from Recent Apps)
           if ! grep -q "QuickNoteOverlayActivity" "$MANIFEST"; then
             sed -i 's/<\/application>/    <activity android:name="com.likkho.diary.nativeapp.QuickNoteOverlayActivity" android:exported="true" android:theme="@style\/AppTheme.TranslucentOverlay" android:excludeFromRecents="true" android:taskAffinity="com.likkho.diary.quicknote.overlay" android:launchMode="singleInstance" android:windowSoftInputMode="adjustResize">\n            <intent-filter>\n                <action android:name="com.likkho.diary.ACTION_QUICK_NOTE" \/>\n                <category android:name="android.intent.category.DEFAULT" \/>\n            <\/intent-filter>\n        <\/activity>\n    <\/application>/' "$MANIFEST"
+          fi
+          if ! grep -q "TodoOverlayActivity" "$MANIFEST"; then
+            sed -i 's/<\/application>/    <activity android:name="com.likkho.diary.nativeapp.TodoOverlayActivity" android:exported="true" android:theme="@style\/AppTheme.TranslucentOverlay" android:excludeFromRecents="true" android:taskAffinity="com.likkho.diary.todo.overlay" android:launchMode="singleInstance" android:windowSoftInputMode="adjustResize">\n            <intent-filter>\n                <action android:name="com.likkho.diary.ACTION_TODO" \/>\n                <category android:name="android.intent.category.DEFAULT" \/>\n            <\/intent-filter>\n        <\/activity>\n    <\/application>/' "$MANIFEST"
           fi
 
           # Register ReminderReceiver, TodoReceiver, LikkhoWidgetProvider, LikkhoQuickNoteTileService and LikkhoTodoTileService inside <application>
@@ -527,6 +530,7 @@ jobs:
           import android.widget.RemoteViews;
           import com.likkho.diary.nativeapp.NativeMainActivity;
           import com.likkho.diary.nativeapp.QuickNoteOverlayActivity;
+          import com.likkho.diary.nativeapp.TodoOverlayActivity;
 
           public class LikkhoWidgetProvider extends AppWidgetProvider {
               @Override
@@ -578,10 +582,10 @@ jobs:
                   );
                   views.setOnClickPendingIntent(R.id.widget_root, openAppPi);
 
-                  Intent newTodoIntent = new Intent(context, NativeMainActivity.class);
+                  Intent newTodoIntent = new Intent(context, TodoOverlayActivity.class);
                   newTodoIntent.setAction("com.likkho.diary.ACTION_TODO");
                   newTodoIntent.putExtra("action", "todo");
-                  newTodoIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  newTodoIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
                   PendingIntent newTodoPi = PendingIntent.getActivity(
                       context,
                       302,
@@ -660,7 +664,7 @@ jobs:
           }
           EOF
 
-          # 1e. Create LikkhoTodoTileService.java (launches TodoModal directly)
+          # 1e. Create LikkhoTodoTileService.java (launches translucent TodoOverlayActivity without Recents)
           cat << 'EOF' > "$PKG_DIR/LikkhoTodoTileService.java"
           package com.likkho.diary;
 
@@ -668,7 +672,7 @@ jobs:
           import android.os.Build;
           import android.service.quicksettings.Tile;
           import android.service.quicksettings.TileService;
-          import com.likkho.diary.nativeapp.NativeMainActivity;
+          import com.likkho.diary.nativeapp.TodoOverlayActivity;
 
           public class LikkhoTodoTileService extends TileService {
               @Override
@@ -685,10 +689,10 @@ jobs:
               @Override
               public void onClick() {
                   super.onClick();
-                  Intent intent = new Intent(this, NativeMainActivity.class);
+                  Intent intent = new Intent(this, TodoOverlayActivity.class);
                   intent.setAction("com.likkho.diary.ACTION_TODO");
                   intent.putExtra("action", "todo");
-                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
 
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       try {

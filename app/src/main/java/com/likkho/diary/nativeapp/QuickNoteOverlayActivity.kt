@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
@@ -106,6 +107,7 @@ class QuickNoteOverlayActivity : FragmentActivity() {
                         initialReadOnly = false,
                         datePattern = dateFormatPattern,
                         timePattern = timeFormatPattern,
+                        scrimColor = Color.Transparent,
                         onDismiss = {
                             if (!isSaving) {
                                 closeOverlayWithoutRecents()

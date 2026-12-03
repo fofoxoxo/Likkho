@@ -110,6 +110,7 @@ fun LikkhoDatePickerDialog(
     confirmText: String = "Set Date",
     minDateMs: Long? = null,
     maxDateMs: Long? = null,
+    scrimColor: Color = Color.Black.copy(alpha = 0.54f),
     onDismiss: () -> Unit,
     onConfirm: (year: Int, month: Int, dayOfMonth: Int) -> Unit
 ) {
@@ -193,6 +194,7 @@ fun LikkhoDatePickerDialog(
         leadingIcon = Icons.Outlined.CalendarToday,
         maxWidth = 400.dp,
         zIndex = 130f,
+        scrimColor = scrimColor,
         footer = {
             if (isTodayAllowed) {
                 LikkhoDialogOutlineButton(
@@ -539,6 +541,7 @@ fun LikkhoTimePickerDialog(
     subtitle: String? = null,
     confirmText: String = "Set Time",
     is24Hour: Boolean = DateFormat.is24HourFormat(LocalContext.current),
+    scrimColor: Color = Color.Black.copy(alpha = 0.54f),
     onDismiss: () -> Unit,
     onConfirm: (hour24: Int, minute: Int) -> Unit
 ) {
@@ -568,6 +571,7 @@ fun LikkhoTimePickerDialog(
         leadingIcon = Icons.Outlined.Schedule,
         maxWidth = 390.dp,
         zIndex = 130f,
+        scrimColor = scrimColor,
         footer = {
             LikkhoDialogOutlineButton(
                 text = "Now",

@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -72,6 +73,7 @@ import java.util.UUID
 @Composable
 fun TodoModal(
     initialTodo: TodoItem? = null,
+    scrimColor: Color = Color.Black.copy(alpha = 0.54f),
     onDismiss: () -> Unit,
     onSave: (TodoItem) -> Unit
 ) {
@@ -156,6 +158,7 @@ fun TodoModal(
         maxWidth = 460.dp,
         maxHeight = 620.dp,
         bodyPadding = 16.dp,
+        scrimColor = scrimColor,
         footer = {
             Row(
                 modifier = Modifier
@@ -440,6 +443,7 @@ fun TodoModal(
             title = "Due Date",
             subtitle = "TO-DO ALERT",
             confirmText = "Next",
+            scrimColor = scrimColor,
             onDismiss = { showDueDatePicker = false },
             onConfirm = { year, month, dayOfMonth ->
                 pendingYear = year
@@ -465,6 +469,7 @@ fun TodoModal(
             title = "Due Time",
             subtitle = "TO-DO ALERT",
             confirmText = "Set Alert",
+            scrimColor = scrimColor,
             onDismiss = { showDueTimePicker = false },
             onConfirm = { hourOfDay, minute ->
                 val picked = Calendar.getInstance().apply {
