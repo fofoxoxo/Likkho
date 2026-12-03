@@ -241,7 +241,7 @@ jobs:
                   <intent
                       android:action="com.likkho.diary.ACTION_QUICK_NOTE"
                       android:targetPackage="com.likkho.diary"
-                      android:targetClass="com.likkho.diary.nativeapp.NativeMainActivity" />
+                      android:targetClass="com.likkho.diary.nativeapp.QuickNoteOverlayActivity" />
               </shortcut>
               <shortcut
                   android:shortcutId="new_todo"
@@ -433,8 +433,29 @@ jobs:
               <style name="AppTheme.NoActionBarLaunch" parent="AppTheme.NoActionBar">
                   <item name="android:windowBackground">#ffffff</item>
               </style>
+              <style name="AppTheme.TranslucentOverlay" parent="Theme.AppCompat.Light.NoActionBar">
+                  <item name="android:windowIsTranslucent">true</item>
+                  <item name="android:windowBackground">@android:color/transparent</item>
+                  <item name="android:colorBackgroundCacheHint">@null</item>
+                  <item name="android:windowContentOverlay">@null</item>
+                  <item name="android:windowNoTitle">true</item>
+                  <item name="android:windowActionBar">false</item>
+                  <item name="android:windowIsFloating">false</item>
+                  <item name="android:backgroundDimEnabled">false</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">@android:color/transparent</item>
+                  <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+                  <item name="android:enforceStatusBarContrast" tools:targetApi="q">false</item>
+                  <item name="android:enforceNavigationBarContrast" tools:targetApi="q">false</item>
+                  <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="p">shortEdges</item>
+              </style>
           </resources>
           EOF
+
+          # Register QuickNoteOverlayActivity (isolated translucent overlay excluded from Recent Apps)
+          if ! grep -q "QuickNoteOverlayActivity" "$MANIFEST"; then
+            sed -i 's/<\/application>/    <activity android:name="com.likkho.diary.nativeapp.QuickNoteOverlayActivity" android:exported="true" android:theme="@style\/AppTheme.TranslucentOverlay" android:excludeFromRecents="true" android:taskAffinity="com.likkho.diary.quicknote.overlay" android:launchMode="singleInstance" android:windowSoftInputMode="adjustResize">\n            <intent-filter>\n                <action android:name="com.likkho.diary.ACTION_QUICK_NOTE" \/>\n                <category android:name="android.intent.category.DEFAULT" \/>\n            <\/intent-filter>\n        <\/activity>\n    <\/application>/' "$MANIFEST"
+          fi
 
           # Register ReminderReceiver, TodoReceiver, LikkhoWidgetProvider, LikkhoQuickNoteTileService and LikkhoTodoTileService inside <application>
           if ! grep -q "LikkhoWidgetProvider" "$MANIFEST"; then
@@ -505,6 +526,7 @@ jobs:
           import android.content.SharedPreferences;
           import android.widget.RemoteViews;
           import com.likkho.diary.nativeapp.NativeMainActivity;
+          import com.likkho.diary.nativeapp.QuickNoteOverlayActivity;
 
           public class LikkhoWidgetProvider extends AppWidgetProvider {
               @Override
@@ -568,10 +590,10 @@ jobs:
                   );
                   views.setOnClickPendingIntent(R.id.widget_btn_new_todo, newTodoPi);
 
-                  Intent quickNoteIntent = new Intent(context, NativeMainActivity.class);
+                  Intent quickNoteIntent = new Intent(context, QuickNoteOverlayActivity.class);
                   quickNoteIntent.setAction("com.likkho.diary.ACTION_QUICK_NOTE");
                   quickNoteIntent.putExtra("action", "quick_note");
-                  quickNoteIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  quickNoteIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
                   PendingIntent quickNotePi = PendingIntent.getActivity(
                       context,
                       303,
@@ -585,7 +607,7 @@ jobs:
           }
           EOF
 
-          # 1d. Create LikkhoQuickNoteTileService.java (launches silent QuickNoteModal)
+          # 1d. Create LikkhoQuickNoteTileService.java (launches translucent QuickNoteOverlayActivity without Recents)
           cat << 'EOF' > "$PKG_DIR/LikkhoQuickNoteTileService.java"
           package com.likkho.diary;
 
@@ -593,7 +615,7 @@ jobs:
           import android.os.Build;
           import android.service.quicksettings.Tile;
           import android.service.quicksettings.TileService;
-          import com.likkho.diary.nativeapp.NativeMainActivity;
+          import com.likkho.diary.nativeapp.QuickNoteOverlayActivity;
 
           public class LikkhoQuickNoteTileService extends TileService {
               @Override
@@ -610,10 +632,10 @@ jobs:
               @Override
               public void onClick() {
                   super.onClick();
-                  Intent intent = new Intent(this, NativeMainActivity.class);
+                  Intent intent = new Intent(this, QuickNoteOverlayActivity.class);
                   intent.setAction("com.likkho.diary.ACTION_QUICK_NOTE");
                   intent.putExtra("action", "quick_note");
-                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
 
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       try {

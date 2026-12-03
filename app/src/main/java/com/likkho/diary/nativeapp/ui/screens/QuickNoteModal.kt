@@ -135,7 +135,11 @@ object QuickNoteSystemSync {
             val launchIntent = resolveLaunchIntent(context).apply {
                 action = ACTION_QUICK_NOTE
                 putExtra("action", "quick_note")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
             }
             val pinInfo = ShortcutInfo.Builder(context, "shortcut_quick_note")
                 .setShortLabel("Quick Notes")
@@ -149,6 +153,12 @@ object QuickNoteSystemSync {
     }
 
     private fun resolveLaunchIntent(context: Context): Intent {
+        val overlayActivity = runCatching {
+            Class.forName("com.likkho.diary.nativeapp.QuickNoteOverlayActivity")
+        }.getOrNull()
+        if (overlayActivity != null) {
+            return Intent(context, overlayActivity)
+        }
         val nativeMain = runCatching {
             Class.forName("com.likkho.diary.nativeapp.NativeMainActivity")
         }.getOrNull()

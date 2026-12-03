@@ -1305,6 +1305,14 @@ class NativeMainActivity : FragmentActivity() {
         }
     }
 
+    fun notifyExternalQuickNoteSaved(mode: VaultMode, updatedNotes: List<QuickNote>) {
+        mainHandler.post {
+            if (!isLocked && currentVaultMode == mode) {
+                quickNotes = updatedNotes
+            }
+        }
+    }
+
     private fun dismissStandaloneQuickNoteModal() {
         val shouldMinimize = openedFromExternalQuickNoteIntent
         if (shouldMinimize || isLocked) {

@@ -249,6 +249,10 @@ fun SettingsScreen(
     var daysCounterMode by remember(vaultMode) { mutableStateOf(repository.getDaysCounterMode()) }
     var daysCounterStartMs by remember(vaultMode) { mutableLongStateOf(repository.getDaysCounterStartDateMs()) }
     var daysCounterTargetDays by remember(vaultMode) { mutableIntStateOf(repository.getDaysCounterTargetDays()) }
+    var draftDaysCounterEnabled by remember(vaultMode) { mutableStateOf(daysCounterEnabled) }
+    var draftDaysCounterMode by remember(vaultMode) { mutableStateOf(daysCounterMode) }
+    var draftDaysCounterStartMs by remember(vaultMode) { mutableLongStateOf(daysCounterStartMs) }
+    var draftDaysCounterTargetDays by remember(vaultMode) { mutableIntStateOf(daysCounterTargetDays) }
     var showDateFormatDialog by remember { mutableStateOf(false) }
     var showTimeFormatDialog by remember { mutableStateOf(false) }
     var showDaysCounterDialog by remember { mutableStateOf(false) }
@@ -633,7 +637,13 @@ fun SettingsScreen(
                         icon = Icons.Outlined.EventNote,
                         title = "Show Days Counter",
                         subtitle = daysCounterSummary,
-                        onClick = { showDaysCounterDialog = true }
+                        onClick = {
+                            draftDaysCounterEnabled = daysCounterEnabled
+                            draftDaysCounterMode = daysCounterMode
+                            draftDaysCounterStartMs = daysCounterStartMs
+                            draftDaysCounterTargetDays = daysCounterTargetDays
+                            showDaysCounterDialog = true
+                        }
                     )
                 }
             }
@@ -1220,17 +1230,17 @@ fun SettingsScreen(
 
     // ==================== Days Counter Pop-up ====================
     if (showDaysCounterDialog) {
-        val dialogStartFormatted = remember(daysCounterStartMs, dateFormatPattern) {
+        val dialogStartFormatted = remember(draftDaysCounterStartMs, dateFormatPattern) {
             runCatching {
-                SimpleDateFormat(dateFormatPattern, Locale.ENGLISH).format(Date(daysCounterStartMs))
+                SimpleDateFormat(dateFormatPattern, Locale.ENGLISH).format(Date(draftDaysCounterStartMs))
             }.getOrElse {
-                SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(daysCounterStartMs))
+                SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(draftDaysCounterStartMs))
             }
         }
-        val daysCounterEndMs = remember(daysCounterStartMs, daysCounterTargetDays) {
+        val daysCounterEndMs = remember(draftDaysCounterStartMs, draftDaysCounterTargetDays) {
             Calendar.getInstance().apply {
-                timeInMillis = daysCounterStartMs
-                add(Calendar.DAY_OF_YEAR, daysCounterTargetDays.coerceAtLeast(1))
+                timeInMillis = draftDaysCounterStartMs
+                add(Calendar.DAY_OF_YEAR, draftDaysCounterTargetDays.coerceAtLeast(1))
             }.timeInMillis
         }
         val dialogEndFormatted = remember(daysCounterEndMs, dateFormatPattern) {
@@ -1247,9 +1257,25 @@ fun SettingsScreen(
             leadingIcon = Icons.Outlined.EventNote,
             maxWidth = 420.dp,
             footer = {
+                LikkhoDialogOutlineButton(
+                    text = "Cancel",
+                    onClick = { showDaysCounterDialog = false }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 LikkhoDialogPrimaryButton(
                     text = "Done",
-                    onClick = { showDaysCounterDialog = false }
+                    onClick = {
+                        repository.setDaysCounterEnabled(draftDaysCounterEnabled)
+                        repository.setDaysCounterMode(draftDaysCounterMode)
+                        repository.setDaysCounterStartDateMs(draftDaysCounterStartMs)
+                        repository.setDaysCounterTargetDays(draftDaysCounterTargetDays)
+                        daysCounterEnabled = repository.isDaysCounterEnabled()
+                        daysCounterMode = repository.getDaysCounterMode()
+                        daysCounterStartMs = repository.getDaysCounterStartDateMs()
+                        daysCounterTargetDays = repository.getDaysCounterTargetDays()
+                        onHomepageClockSettingsChanged()
+                        showDaysCounterDialog = false
+                    }
                 )
             }
         ) {
@@ -1259,10 +1285,7 @@ fun SettingsScreen(
                     .background(colors.surface)
                     .border(1.dp, colors.hairline)
                     .clickable {
-                        val next = !daysCounterEnabled
-                        repository.setDaysCounterEnabled(next)
-                        daysCounterEnabled = next
-                        onHomepageClockSettingsChanged()
+                        draftDaysCounterEnabled = !draftDaysCounterEnabled
                     }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1284,11 +1307,9 @@ fun SettingsScreen(
                     )
                 }
                 Switch(
-                    checked = daysCounterEnabled,
+                    checked = draftDaysCounterEnabled,
                     onCheckedChange = { enabled ->
-                        repository.setDaysCounterEnabled(enabled)
-                        daysCounterEnabled = enabled
-                        onHomepageClockSettingsChanged()
+                        draftDaysCounterEnabled = enabled
                     },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
@@ -1300,7 +1321,7 @@ fun SettingsScreen(
                 )
             }
 
-            if (daysCounterEnabled) {
+            if (draftDaysCounterEnabled) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1309,7 +1330,7 @@ fun SettingsScreen(
                         NativeVaultRepository.DAYS_COUNTER_MODE_SINCE to "Count From Start",
                         NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL to "Target Days"
                     ).forEach { (modeKey, modeLabel) ->
-                        val selected = daysCounterMode == modeKey
+                        val selected = draftDaysCounterMode == modeKey
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1323,9 +1344,7 @@ fun SettingsScreen(
                                     if (selected) colors.accent else colors.border
                                 )
                                 .clickable {
-                                    repository.setDaysCounterMode(modeKey)
-                                    daysCounterMode = modeKey
-                                    onHomepageClockSettingsChanged()
+                                    draftDaysCounterMode = modeKey
                                 }
                                 .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center
@@ -1376,11 +1395,12 @@ fun SettingsScreen(
                                 .background(colors.bg)
                                 .border(1.dp, colors.border)
                                 .clickable {
-                                    val today = System.currentTimeMillis()
-                                    repository.setDaysCounterStartDateMs(today)
-                                    daysCounterStartMs = repository.getDaysCounterStartDateMs()
-                                    onHomepageClockSettingsChanged()
-                                    statusToast = "Start date reset to today."
+                                    draftDaysCounterStartMs = Calendar.getInstance().apply {
+                                        set(Calendar.HOUR_OF_DAY, 0)
+                                        set(Calendar.MINUTE, 0)
+                                        set(Calendar.SECOND, 0)
+                                        set(Calendar.MILLISECOND, 0)
+                                    }.timeInMillis
                                 }
                                 .padding(horizontal = 9.dp),
                             contentAlignment = Alignment.Center
@@ -1413,7 +1433,7 @@ fun SettingsScreen(
                     }
                 }
 
-                if (daysCounterMode == NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL) {
+                if (draftDaysCounterMode == NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1425,7 +1445,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "END DATE ($daysCounterTargetDays ${if (daysCounterTargetDays == 1) "DAY" else "DAYS"})",
+                                text = "END DATE ($draftDaysCounterTargetDays ${if (draftDaysCounterTargetDays == 1) "DAY" else "DAYS"})",
                                 fontFamily = LikkhoFontFamilies.Mono,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
@@ -1556,8 +1576,8 @@ fun SettingsScreen(
 
     // ==================== Custom Days Counter Date Pickers ====================
     if (showStartDatePicker) {
-        val startCal = remember(daysCounterStartMs) {
-            Calendar.getInstance().apply { timeInMillis = daysCounterStartMs }
+        val startCal = remember(draftDaysCounterStartMs) {
+            Calendar.getInstance().apply { timeInMillis = draftDaysCounterStartMs }
         }
         LikkhoDatePickerDialog(
             initialYear = startCal.get(Calendar.YEAR),
@@ -1571,25 +1591,22 @@ fun SettingsScreen(
                     set(year, month, dayOfMonth, 0, 0, 0)
                     set(Calendar.MILLISECOND, 0)
                 }.timeInMillis
-                repository.setDaysCounterStartDateMs(chosen)
-                daysCounterStartMs = repository.getDaysCounterStartDateMs()
-                onHomepageClockSettingsChanged()
+                draftDaysCounterStartMs = chosen
                 showStartDatePicker = false
-                statusToast = "Counter start date updated."
             }
         )
     }
 
     if (showEndDatePicker) {
-        val baseCal = remember(daysCounterStartMs, daysCounterTargetDays) {
+        val baseCal = remember(draftDaysCounterStartMs, draftDaysCounterTargetDays) {
             Calendar.getInstance().apply {
-                timeInMillis = daysCounterStartMs
-                add(Calendar.DAY_OF_YEAR, daysCounterTargetDays.coerceAtLeast(1))
+                timeInMillis = draftDaysCounterStartMs
+                add(Calendar.DAY_OF_YEAR, draftDaysCounterTargetDays.coerceAtLeast(1))
             }
         }
-        val minEndMs = remember(daysCounterStartMs) {
+        val minEndMs = remember(draftDaysCounterStartMs) {
             Calendar.getInstance().apply {
-                timeInMillis = daysCounterStartMs
+                timeInMillis = draftDaysCounterStartMs
                 add(Calendar.DAY_OF_YEAR, 1)
             }.timeInMillis
         }
@@ -1606,15 +1623,11 @@ fun SettingsScreen(
                     set(year, month, dayOfMonth, 0, 0, 0)
                     set(Calendar.MILLISECOND, 0)
                 }.timeInMillis
-                val diff = ((endCal - daysCounterStartMs).toDouble() / 86_400_000.0).roundToLong().toInt()
+                val diff = ((endCal - draftDaysCounterStartMs).toDouble() / 86_400_000.0).roundToLong().toInt()
                 val clamped = diff.coerceIn(1, 36500)
-                repository.setDaysCounterMode(NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL)
-                repository.setDaysCounterTargetDays(clamped)
-                daysCounterMode = NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL
-                daysCounterTargetDays = clamped
-                onHomepageClockSettingsChanged()
+                draftDaysCounterMode = NativeVaultRepository.DAYS_COUNTER_MODE_UNTIL
+                draftDaysCounterTargetDays = clamped
                 showEndDatePicker = false
-                statusToast = "Counting for $clamped ${if (clamped == 1) "day" else "days"}."
             }
         )
     }
