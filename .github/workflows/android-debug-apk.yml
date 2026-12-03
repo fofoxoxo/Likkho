@@ -18,6 +18,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build-apk:
     name: Build Android Release & Debug APK
@@ -38,19 +42,27 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Cache npm & Gradle Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            /tmp/gradle-dists
+          key: ${{ runner.os }}-likkho-deps-v1-${{ hashFiles('package.json', 'bun.lock', 'app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-likkho-deps-v1-
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'cmdline-tools;latest platform-tools platforms;android-35 build-tools;35.0.0 build-tools;34.0.0'
+          packages: 'cmdline-tools;latest platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Dependencies & Build Web App
+      - name: Install Dependencies, Build Web App & Sync Capacitor Android
         run: |
-          npm install --legacy-peer-deps
+          npm install --no-audit --no-fund --prefer-offline --legacy-peer-deps @capacitor/core@7.6.11 @capacitor/cli@7.6.11 @capacitor/android@7.6.11 @capacitor/status-bar@7.0.6 @capacitor/local-notifications@7.0.7 @capacitor/filesystem@7.1.9
           VITE_GITHUB_REPOSITORY="${{ github.repository }}" npm run build
-
-      - name: Initialize Capacitor Android Project
-        run: |
-          npm install --legacy-peer-deps @capacitor/core@7.6.11 @capacitor/cli@7.6.11 @capacitor/android@7.6.11 @capacitor/status-bar@7.0.6 @capacitor/local-notifications@7.0.7 @capacitor/filesystem@7.1.9
           if [ ! -f capacitor.config.json ]; then
             npx cap init "Likkho" "com.likkho.diary" --web-dir dist
           fi
@@ -61,31 +73,35 @@ jobs:
 
       - name: Configure compileSdk 35, targetSdk 34, SAF (.likkho_backups + .nomedia) & Native Receivers
         run: |
-          # 0. Fix Gradle distribution download timeouts & socket limits:
+          # 0. Fix Gradle distribution download timeouts & cache distribution zip across runs:
           #    - Switch -all.zip (~220MB) to -bin.zip (~110MB) to cut download size in half
-          #    - Set connection & socket timeout to 180,000 ms (3 minutes) instead of default 10,000 ms (10 seconds)
-          #    - Pre-download via curl with multi-retry & GitHub mirror, and point wrapper to local file:/// to eliminate network timeouts
+          #    - Cache in /tmp/gradle-dists so subsequent workflow runs skip downloading completely
           WRAPPER_PROPS="android/gradle/wrapper/gradle-wrapper.properties"
+          mkdir -p /tmp/gradle-dists
           if [ -f "$WRAPPER_PROPS" ]; then
             sed -i 's/-all\.zip/-bin\.zip/g' "$WRAPPER_PROPS"
             echo "systemProp.org.gradle.internal.http.connectionTimeout=180000" >> "$WRAPPER_PROPS"
             echo "systemProp.org.gradle.internal.http.socketTimeout=180000" >> "$WRAPPER_PROPS"
-            echo "systemProp.org.gradle.internal.http.connectionTimeout=180000" >> android/gradle.properties
-            echo "systemProp.org.gradle.internal.http.socketTimeout=180000" >> android/gradle.properties
 
             DIST_URL=$(grep "distributionUrl=" "$WRAPPER_PROPS" | head -n 1 | cut -d'=' -f2- | sed 's/\\:/:/g')
             if [ -n "$DIST_URL" ]; then
               DIST_NAME=$(basename "$DIST_URL")
-              echo "Pre-fetching Gradle distribution via curl: $DIST_URL"
-              curl -fSL --retry 5 --retry-delay 5 --retry-connrefused --connect-timeout 60 --max-time 300 "$DIST_URL" -o "/tmp/$DIST_NAME" || true
-              if [ ! -s "/tmp/$DIST_NAME" ]; then
-                VERSION=$(echo "$DIST_NAME" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
-                echo "services.gradle.org slow or timed out, trying GitHub mirror for v${VERSION}..."
-                curl -fSL --retry 3 --connect-timeout 30 --max-time 180 "https://github.com/gradle/gradle-distributions/releases/download/v${VERSION}/${DIST_NAME}" -o "/tmp/$DIST_NAME" || true
-              fi
-              if [ -s "/tmp/$DIST_NAME" ]; then
-                echo "Successfully cached /tmp/$DIST_NAME ($(du -h "/tmp/$DIST_NAME" | cut -f1)). Setting distributionUrl to local file."
-                sed -i "s|distributionUrl=.*|distributionUrl=file\:///tmp/$DIST_NAME|g" "$WRAPPER_PROPS"
+              CACHED_DIST="/tmp/gradle-dists/$DIST_NAME"
+              if [ -s "$CACHED_DIST" ]; then
+                echo "Using cached Gradle distribution $CACHED_DIST ($(du -h "$CACHED_DIST" | cut -f1))."
+                sed -i "s|distributionUrl=.*|distributionUrl=file\://$CACHED_DIST|g" "$WRAPPER_PROPS"
+              else
+                echo "Pre-fetching Gradle distribution via curl: $DIST_URL"
+                curl -fSL --retry 5 --retry-delay 5 --retry-connrefused --connect-timeout 60 --max-time 300 "$DIST_URL" -o "$CACHED_DIST" || true
+                if [ ! -s "$CACHED_DIST" ]; then
+                  VERSION=$(echo "$DIST_NAME" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
+                  echo "services.gradle.org slow or timed out, trying GitHub mirror for v${VERSION}..."
+                  curl -fSL --retry 3 --connect-timeout 30 --max-time 180 "https://github.com/gradle/gradle-distributions/releases/download/v${VERSION}/${DIST_NAME}" -o "$CACHED_DIST" || true
+                fi
+                if [ -s "$CACHED_DIST" ]; then
+                  echo "Successfully cached $CACHED_DIST ($(du -h "$CACHED_DIST" | cut -f1)). Setting distributionUrl to local file."
+                  sed -i "s|distributionUrl=.*|distributionUrl=file\://$CACHED_DIST|g" "$WRAPPER_PROPS"
+                fi
               fi
             fi
           fi
@@ -98,8 +114,20 @@ jobs:
               sed -i 's/^ext {/ext {\n    kotlin_version = '\''2.0.21'\''/' android/variables.gradle || true
             fi
           fi
-          if [ -f android/gradle.properties ] && ! grep -q "kotlin_version=" android/gradle.properties; then
-            echo "kotlin_version=2.0.21" >> android/gradle.properties
+          if [ -f android/gradle.properties ]; then
+            sed -i '/^org\.gradle\.jvmargs=/d' android/gradle.properties
+            cat << 'EOF' >> android/gradle.properties
+          org.gradle.jvmargs=-Xmx4096m -XX:+UseParallelGC -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          org.gradle.vfs.watch=false
+          kotlin.daemon.jvm.options=-Xmx2048m
+          systemProp.org.gradle.internal.http.connectionTimeout=180000
+          systemProp.org.gradle.internal.http.socketTimeout=180000
+          EOF
+            if ! grep -q "kotlin_version=" android/gradle.properties; then
+              echo "kotlin_version=2.0.21" >> android/gradle.properties
+            fi
           fi
           # Copy Kotlin DSL app/build.gradle.kts (release signingConfig + Kotlin/Compose dependencies) into android/app/build.gradle.kts
           cp app/build.gradle.kts android/app/build.gradle.kts
@@ -666,32 +694,7 @@ jobs:
           # 2. Remove legacy Capacitor MainActivity.java stub (NativeMainActivity.kt is now the launcher Activity)
           rm -f "$PKG_DIR/MainActivity.java"
 
-      - name: Build Android Debug APK (v4.0.0)
-        working-directory: ./android
-        env:
-          GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=180000 -Dorg.gradle.internal.http.socketTimeout=180000 -Dorg.gradle.daemon=false"
-        run: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug
-
-          mkdir -p release-apks
-          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk release-apks/likkho-debug-v4.0.0.apk
-          else
-            echo "::error::FATAL: Debug APK (app-debug.apk) not found."
-            exit 1
-          fi
-          ls -lh release-apks/
-
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: likkho-debug-v4.0.0-apk
-          path: android/release-apks/likkho-debug-v4.0.0.apk
-          retention-days: 30
-
-      - name: Build Android Release APK & Release AAB (v4.0.0)
-        if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
+      - name: Build Android Debug APK, Release APK & Release AAB (v4.0.0)
         working-directory: ./android
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -700,30 +703,56 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=180000 -Dorg.gradle.internal.http.socketTimeout=180000 -Dorg.gradle.daemon=false"
         run: |
-          if [ -z "${KEYSTORE_BASE64}" ]; then
-            echo "::error::FATAL: KEYSTORE_BASE64 secret is missing. Release APK and AAB build cannot proceed without release keystore."
-            exit 1
-          fi
-
           chmod +x ./gradlew
-          ./gradlew assembleRelease bundleRelease
-
           mkdir -p release-apks
-          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk release-apks/likkho-release-v4.0.0.apk
+
+          BUILD_RELEASE=false
+          if [[ "${{ github.ref }}" == refs/tags/* ]] || [[ "${{ github.ref }}" == "refs/heads/main" ]] || [[ "${{ github.ref }}" == "refs/heads/master" ]] || [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.build_release }}" == "true" ]]; then
+            BUILD_RELEASE=true
+          fi
+
+          if [ "$BUILD_RELEASE" = true ]; then
+            if [ -z "${KEYSTORE_BASE64}" ]; then
+              echo "::error::FATAL: KEYSTORE_BASE64 secret is missing. Release APK and AAB build cannot proceed without release keystore."
+              exit 1
+            fi
+            ./gradlew assembleDebug assembleRelease bundleRelease --parallel --build-cache
           else
-            echo "::error::FATAL: Signed release APK (app-release.apk) not found. Unsigned APK will not be uploaded."
+            ./gradlew assembleDebug --parallel --build-cache
+          fi
+
+          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk release-apks/likkho-debug-v4.0.0.apk
+          else
+            echo "::error::FATAL: Debug APK (app-debug.apk) not found."
             exit 1
           fi
 
-          if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
-            cp app/build/outputs/bundle/release/app-release.aab release-apks/likkho-release-v4.0.0.aab
-          else
-            echo "::error::FATAL: Signed release AAB (app-release.aab) not found. Unsigned AAB will not be uploaded."
-            exit 1
+          if [ "$BUILD_RELEASE" = true ]; then
+            if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+              cp app/build/outputs/apk/release/app-release.apk release-apks/likkho-release-v4.0.0.apk
+            else
+              echo "::error::FATAL: Signed release APK (app-release.apk) not found. Unsigned APK will not be uploaded."
+              exit 1
+            fi
+
+            if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+              cp app/build/outputs/bundle/release/app-release.aab release-apks/likkho-release-v4.0.0.aab
+            else
+              echo "::error::FATAL: Signed release AAB (app-release.aab) not found. Unsigned AAB will not be uploaded."
+              exit 1
+            fi
           fi
 
           ls -lh release-apks/
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: likkho-debug-v4.0.0-apk
+          path: android/release-apks/likkho-debug-v4.0.0.apk
+          retention-days: 30
+          compression-level: 0
 
       - name: Upload Release APK Artifact
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
@@ -732,6 +761,7 @@ jobs:
           name: likkho-release-v4.0.0-apk
           path: android/release-apks/likkho-release-v4.0.0.apk
           retention-days: 30
+          compression-level: 0
 
       - name: Upload Release AAB Bundle Artifact
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
@@ -740,6 +770,7 @@ jobs:
           name: likkho-release-v4.0.0-aab
           path: android/release-apks/likkho-release-v4.0.0.aab
           retention-days: 30
+          compression-level: 0
 
       - name: Publish GitHub Release (v4.0.0)
         uses: softprops/action-gh-release@v2
