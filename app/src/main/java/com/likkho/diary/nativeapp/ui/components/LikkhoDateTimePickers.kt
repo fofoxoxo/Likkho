@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -255,11 +257,11 @@ fun LikkhoDatePickerDialog(
             )
         }
 
-        // Month & Year Header Navigation
+        // Month & Year Header Navigation (fixed horizontal geometry so arrows never shift)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -285,6 +287,7 @@ fun LikkhoDatePickerDialog(
 
             Row(
                 modifier = Modifier
+                    .weight(1f)
                     .height(34.dp)
                     .background(
                         if (showYearSelector) colors.accent.copy(alpha = 0.12f) else colors.surface
@@ -297,7 +300,7 @@ fun LikkhoDatePickerDialog(
                     .clickable { showYearSelector = !showYearSelector }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
                 Text(
                     text = if (showYearSelector) "$viewedYear" else monthTitle,
@@ -308,6 +311,7 @@ fun LikkhoDatePickerDialog(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.width(4.dp))
                 Icon(
                     imageVector = if (showYearSelector) {
                         Icons.Outlined.KeyboardArrowUp
@@ -343,159 +347,177 @@ fun LikkhoDatePickerDialog(
             }
         }
 
-        if (showYearSelector) {
-            val yearGridState = rememberLazyGridState()
-            LaunchedEffect(Unit) {
-                val idx = PICKER_YEARS.indexOf(viewedYear).coerceAtLeast(0)
-                yearGridState.scrollToItem((idx - 4).coerceAtLeast(0))
-            }
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                state = yearGridState,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(228.dp)
-            ) {
-                items(PICKER_YEARS) { yr ->
-                    val isSelectedYear = yr == viewedYear
-                    val isCurrentYear = yr == todayYear
-                    Box(
-                        modifier = Modifier
-                            .height(38.dp)
-                            .background(
-                                when {
-                                    isSelectedYear -> colors.accent
-                                    isCurrentYear -> colors.surface
-                                    else -> colors.bg
-                                }
-                            )
-                            .border(
-                                LikkhoHairlineBorder,
-                                when {
-                                    isSelectedYear -> colors.accent
-                                    isCurrentYear -> colors.accent.copy(alpha = 0.7f)
-                                    else -> colors.border
+        // Fixed-height calendar & year-dropdown container so arrows & header never shift vertically
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(272.dp)
+        ) {
+            if (showYearSelector) {
+                val yearGridState = rememberLazyGridState()
+                LaunchedEffect(Unit) {
+                    val idx = PICKER_YEARS.indexOf(viewedYear).coerceAtLeast(0)
+                    yearGridState.scrollToItem((idx - 4).coerceAtLeast(0))
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    state = yearGridState,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(PICKER_YEARS) { yr ->
+                        val isSelectedYear = yr == viewedYear
+                        val isCurrentYear = yr == todayYear
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .background(
+                                    when {
+                                        isSelectedYear -> colors.accent
+                                        isCurrentYear -> colors.surface
+                                        else -> colors.bg
+                                    }
+                                )
+                                .border(
+                                    LikkhoHairlineBorder,
+                                    when {
+                                        isSelectedYear -> colors.accent
+                                        isCurrentYear -> colors.accent.copy(alpha = 0.7f)
+                                        else -> colors.border
+                                    },
+                                    RectangleShape
+                                )
+                                .clickable {
+                                    viewedYear = yr
+                                    showYearSelector = false
                                 },
-                                RectangleShape
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = yr.toString(),
+                                style = TextStyle(
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = if (isSelectedYear || isCurrentYear) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 13.sp,
+                                    color = when {
+                                        isSelectedYear -> Color.White
+                                        isCurrentYear -> colors.accent
+                                        else -> colors.text
+                                    },
+                                    fontFeatureSettings = "tnum"
+                                )
                             )
-                            .clickable {
-                                viewedYear = yr
-                                showYearSelector = false
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = yr.toString(),
-                            style = TextStyle(
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontWeight = if (isSelectedYear || isCurrentYear) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 13.sp,
-                                color = when {
-                                    isSelectedYear -> Color.White
-                                    isCurrentYear -> colors.accent
-                                    else -> colors.text
-                                },
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
+                        }
                     }
                 }
-            }
-        } else {
-            // Weekday Headers
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                WEEKDAY_HEADERS.forEach { dayName ->
-                    Text(
-                        text = dayName,
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        color = colors.muted,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // Month Day Cells Grid
-            val totalCells = ((firstDayOffset + daysInMonth + 6) / 7) * 7
-            val rowsCount = totalCells / 7
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (rowIdx in 0 until rowsCount) {
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Weekday Headers
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        for (colIdx in 0..6) {
-                            val cellIdx = rowIdx * 7 + colIdx
-                            val dayNum = cellIdx - firstDayOffset + 1
-                            if (dayNum in 1..daysInMonth) {
-                                val cellMid = dayMidnightOf(viewedYear, viewedMonth, dayNum)
-                                val isAllowed = isDateAllowed(cellMid, normMinMid, normMaxMid)
-                                val isSelected = viewedYear == selectedYear &&
-                                    viewedMonth == selectedMonth &&
-                                    dayNum == selectedDay
-                                val isToday = viewedYear == todayYear &&
-                                    viewedMonth == todayMonth &&
-                                    dayNum == todayDay
+                        WEEKDAY_HEADERS.forEach { dayName ->
+                            Text(
+                                text = dayName,
+                                fontFamily = LikkhoFontFamilies.Mono,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = colors.muted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
 
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .alpha(if (isAllowed) 1f else 0.28f)
-                                        .background(
-                                            when {
-                                                isSelected -> colors.accent
-                                                isToday -> colors.surface
-                                                else -> colors.bg
-                                            }
+                    // Fixed 6-row Month Day Cells Grid (consistent height across 4/5/6-week months)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (rowIdx in 0 until 6) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                for (colIdx in 0..6) {
+                                    val cellIdx = rowIdx * 7 + colIdx
+                                    val dayNum = cellIdx - firstDayOffset + 1
+                                    if (dayNum in 1..daysInMonth) {
+                                        val cellMid = dayMidnightOf(viewedYear, viewedMonth, dayNum)
+                                        val isAllowed = isDateAllowed(cellMid, normMinMid, normMaxMid)
+                                        val isSelected = viewedYear == selectedYear &&
+                                            viewedMonth == selectedMonth &&
+                                            dayNum == selectedDay
+                                        val isToday = viewedYear == todayYear &&
+                                            viewedMonth == todayMonth &&
+                                            dayNum == todayDay
+
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .alpha(if (isAllowed) 1f else 0.28f)
+                                                .background(
+                                                    when {
+                                                        isSelected -> colors.accent
+                                                        isToday -> colors.surface
+                                                        else -> colors.bg
+                                                    }
+                                                )
+                                                .border(
+                                                    LikkhoHairlineBorder,
+                                                    when {
+                                                        isSelected -> colors.accent
+                                                        isToday -> colors.accent
+                                                        else -> colors.hairline
+                                                    },
+                                                    RectangleShape
+                                                )
+                                                .clickable(enabled = isAllowed) {
+                                                    selectedYear = viewedYear
+                                                    selectedMonth = viewedMonth
+                                                    selectedDay = dayNum
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = dayNum.toString(),
+                                                style = TextStyle(
+                                                    fontFamily = LikkhoFontFamilies.Mono,
+                                                    fontWeight = when {
+                                                        isSelected || isToday -> FontWeight.Bold
+                                                        else -> FontWeight.Medium
+                                                    },
+                                                    fontSize = 12.sp,
+                                                    color = when {
+                                                        isSelected -> Color.White
+                                                        isToday -> colors.accent
+                                                        else -> colors.text
+                                                    },
+                                                    fontFeatureSettings = "tnum"
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
                                         )
-                                        .border(
-                                            LikkhoHairlineBorder,
-                                            when {
-                                                isSelected -> colors.accent
-                                                isToday -> colors.accent
-                                                else -> colors.hairline
-                                            },
-                                            RectangleShape
-                                        )
-                                        .clickable(enabled = isAllowed) {
-                                            selectedYear = viewedYear
-                                            selectedMonth = viewedMonth
-                                            selectedDay = dayNum
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = dayNum.toString(),
-                                        style = TextStyle(
-                                            fontFamily = LikkhoFontFamilies.Mono,
-                                            fontWeight = when {
-                                                isSelected || isToday -> FontWeight.Bold
-                                                else -> FontWeight.Medium
-                                            },
-                                            fontSize = 12.sp,
-                                            color = when {
-                                                isSelected -> Color.White
-                                                isToday -> colors.accent
-                                                else -> colors.text
-                                            },
-                                            fontFeatureSettings = "tnum"
-                                        )
-                                    )
+                                    }
                                 }
-                            } else {
-                                Spacer(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                )
                             }
                         }
                     }
@@ -567,7 +589,7 @@ fun LikkhoTimePickerDialog(
             )
         }
     ) {
-        // Large Editorial Digital Clock Readout + AM/PM Segmented Toggle
+        // Large Editorial Digital Clock Readout (tap Hour or Minute counter box directly) + AM/PM
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -576,7 +598,7 @@ fun LikkhoTimePickerDialog(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(64.dp)
+                    .height(68.dp)
                     .background(
                         if (editingSegment == TimeEditSegment.HOUR) {
                             colors.accent.copy(alpha = 0.12f)
@@ -592,16 +614,26 @@ fun LikkhoTimePickerDialog(
                     .clickable { editingSegment = TimeEditSegment.HOUR },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = displayHour.toString().padStart(2, '0'),
-                    style = TextStyle(
-                        fontFamily = LikkhoTheme.dateTimeFont,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 28.sp,
-                        color = if (editingSegment == TimeEditSegment.HOUR) colors.accent else colors.text,
-                        fontFeatureSettings = "tnum"
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = displayHour.toString().padStart(2, '0'),
+                        style = TextStyle(
+                            fontFamily = LikkhoTheme.dateTimeFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 27.sp,
+                            color = if (editingSegment == TimeEditSegment.HOUR) colors.accent else colors.text,
+                            fontFeatureSettings = "tnum"
+                        )
                     )
-                )
+                    Text(
+                        text = "HOUR",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 8.sp,
+                        letterSpacing = 0.8.sp,
+                        color = if (editingSegment == TimeEditSegment.HOUR) colors.accent else colors.muted
+                    )
+                }
             }
 
             Text(
@@ -617,7 +649,7 @@ fun LikkhoTimePickerDialog(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(64.dp)
+                    .height(68.dp)
                     .background(
                         if (editingSegment == TimeEditSegment.MINUTE) {
                             colors.accent.copy(alpha = 0.12f)
@@ -633,16 +665,26 @@ fun LikkhoTimePickerDialog(
                     .clickable { editingSegment = TimeEditSegment.MINUTE },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = minute.toString().padStart(2, '0'),
-                    style = TextStyle(
-                        fontFamily = LikkhoTheme.dateTimeFont,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 28.sp,
-                        color = if (editingSegment == TimeEditSegment.MINUTE) colors.accent else colors.text,
-                        fontFeatureSettings = "tnum"
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = minute.toString().padStart(2, '0'),
+                        style = TextStyle(
+                            fontFamily = LikkhoTheme.dateTimeFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 27.sp,
+                            color = if (editingSegment == TimeEditSegment.MINUTE) colors.accent else colors.text,
+                            fontFeatureSettings = "tnum"
+                        )
                     )
-                )
+                    Text(
+                        text = "MIN",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 8.sp,
+                        letterSpacing = 0.8.sp,
+                        color = if (editingSegment == TimeEditSegment.MINUTE) colors.accent else colors.muted
+                    )
+                }
             }
 
             if (!is24Hour) {
@@ -655,7 +697,7 @@ fun LikkhoTimePickerDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(30.dp)
+                                .height(32.dp)
                                 .background(if (active) colors.accent else colors.surface)
                                 .border(
                                     LikkhoHairlineBorder,
@@ -684,112 +726,137 @@ fun LikkhoTimePickerDialog(
             }
         }
 
-        // Segment Switcher Tabs
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Fixed-height Hour/Minute selector container so switching between Hour and Minute never shifts UI
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(176.dp)
         ) {
-            listOf(
-                TimeEditSegment.HOUR to "HOUR",
-                TimeEditSegment.MINUTE to "MINUTE"
-            ).forEach { (seg, label) ->
-                val active = editingSegment == seg
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(30.dp)
-                        .background(if (active) colors.accent.copy(alpha = 0.12f) else colors.bg)
-                        .border(
-                            LikkhoHairlineBorder,
-                            if (active) colors.accent else colors.border,
-                            RectangleShape
-                        )
-                        .clickable { editingSegment = seg },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 10.sp,
-                        letterSpacing = 0.6.sp,
-                        color = if (active) colors.accent else colors.muted
-                    )
-                }
-            }
-        }
-
-        if (editingSegment == TimeEditSegment.HOUR) {
-            if (is24Hour) {
-                val rows24 = remember { (0..23).chunked(6) }
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    rows24.forEach { rowHours ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            rowHours.forEach { hr ->
-                                val selected = hr == hour24
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .background(if (selected) colors.accent else colors.surface)
-                                        .border(
-                                            LikkhoHairlineBorder,
-                                            if (selected) colors.accent else colors.border,
-                                            RectangleShape
+            if (editingSegment == TimeEditSegment.HOUR) {
+                if (is24Hour) {
+                    val rows24 = remember { (0..23).chunked(6) }
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        rows24.forEach { rowHours ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                rowHours.forEach { hr ->
+                                    val selected = hr == hour24
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .background(if (selected) colors.accent else colors.surface)
+                                            .border(
+                                                LikkhoHairlineBorder,
+                                                if (selected) colors.accent else colors.border,
+                                                RectangleShape
+                                            )
+                                            .clickable {
+                                                hour24 = hr
+                                                editingSegment = TimeEditSegment.MINUTE
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = hr.toString().padStart(2, '0'),
+                                            style = TextStyle(
+                                                fontFamily = LikkhoFontFamilies.Mono,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 12.sp,
+                                                color = if (selected) Color.White else colors.text,
+                                                fontFeatureSettings = "tnum"
+                                            )
                                         )
-                                        .clickable {
-                                            hour24 = hr
-                                            editingSegment = TimeEditSegment.MINUTE
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = hr.toString().padStart(2, '0'),
-                                        style = TextStyle(
-                                            fontFamily = LikkhoFontFamilies.Mono,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 12.sp,
-                                            color = if (selected) Color.White else colors.text,
-                                            fontFeatureSettings = "tnum"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val rows12 = remember { (1..12).chunked(4) }
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rows12.forEach { rowHours ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                rowHours.forEach { hr12 ->
+                                    val selected = displayHour == hr12
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .background(if (selected) colors.accent else colors.surface)
+                                            .border(
+                                                LikkhoHairlineBorder,
+                                                if (selected) colors.accent else colors.border,
+                                                RectangleShape
+                                            )
+                                            .clickable {
+                                                val h12Mod = if (hr12 == 12) 0 else hr12
+                                                hour24 = if (isPm) h12Mod + 12 else h12Mod
+                                                editingSegment = TimeEditSegment.MINUTE
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = hr12.toString().padStart(2, '0'),
+                                            style = TextStyle(
+                                                fontFamily = LikkhoFontFamilies.Mono,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 14.sp,
+                                                color = if (selected) Color.White else colors.text,
+                                                fontFeatureSettings = "tnum"
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             } else {
-                val rows12 = remember { (1..12).chunked(4) }
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    rows12.forEach { rowHours ->
+                val minuteRows = remember { QUICK_MINUTES.chunked(4) }
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    minuteRows.forEach { rowMins ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            rowHours.forEach { hr12 ->
-                                val selected = displayHour == hr12
+                            rowMins.forEach { m ->
+                                val selected = minute == m
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(40.dp)
+                                        .fillMaxHeight()
                                         .background(if (selected) colors.accent else colors.surface)
                                         .border(
                                             LikkhoHairlineBorder,
                                             if (selected) colors.accent else colors.border,
                                             RectangleShape
                                         )
-                                        .clickable {
-                                            val h12Mod = if (hr12 == 12) 0 else hr12
-                                            hour24 = if (isPm) h12Mod + 12 else h12Mod
-                                            editingSegment = TimeEditSegment.MINUTE
-                                        },
+                                        .clickable { minute = m },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = hr12.toString().padStart(2, '0'),
+                                        text = m.toString().padStart(2, '0'),
                                         style = TextStyle(
                                             fontFamily = LikkhoFontFamilies.Mono,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -802,107 +869,71 @@ fun LikkhoTimePickerDialog(
                             }
                         }
                     }
-                }
-            }
-        } else {
-            val minuteRows = remember { QUICK_MINUTES.chunked(4) }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                minuteRows.forEach { rowMins ->
+
+                    // Exact Minute Stepper Bar (-5m / -1m / :MM / +1m / +5m)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        rowMins.forEach { m ->
-                            val selected = minute == m
+                        listOf(-5 to "-5m", -1 to "-1m").forEach { (delta, label) ->
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(40.dp)
-                                    .background(if (selected) colors.accent else colors.surface)
-                                    .border(
-                                        LikkhoHairlineBorder,
-                                        if (selected) colors.accent else colors.border,
-                                        RectangleShape
-                                    )
-                                    .clickable { minute = m },
+                                    .fillMaxHeight()
+                                    .background(colors.bg)
+                                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                                    .clickable { minute = (minute + delta + 60) % 60 },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = m.toString().padStart(2, '0'),
-                                    style = TextStyle(
-                                        fontFamily = LikkhoFontFamilies.Mono,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        color = if (selected) Color.White else colors.text,
-                                        fontFeatureSettings = "tnum"
-                                    )
+                                    text = label,
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    color = colors.text
                                 )
                             }
                         }
-                    }
-                }
-
-                // Exact Minute Stepper Bar (-5m / -1m / :MM / +1m / +5m)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf(-5 to "-5m", -1 to "-1m").forEach { (delta, label) ->
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .background(colors.bg)
-                                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                                .clickable { minute = (minute + delta + 60) % 60 },
+                                .weight(1.1f)
+                                .fillMaxHeight()
+                                .background(colors.surface)
+                                .border(LikkhoHairlineBorder, colors.accent, RectangleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = label,
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp,
-                                color = colors.text
+                                text = ":${minute.toString().padStart(2, '0')}",
+                                style = TextStyle(
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = colors.accent,
+                                    fontFeatureSettings = "tnum"
+                                )
                             )
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(34.dp)
-                            .background(colors.surface)
-                            .border(LikkhoHairlineBorder, colors.accent, RectangleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = ":${minute.toString().padStart(2, '0')}",
-                            style = TextStyle(
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = colors.accent,
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
-                    }
-                    listOf(1 to "+1m", 5 to "+5m").forEach { (delta, label) ->
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .background(colors.bg)
-                                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                                .clickable { minute = (minute + delta + 60) % 60 },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp,
-                                color = colors.text
-                            )
+                        listOf(1 to "+1m", 5 to "+5m").forEach { (delta, label) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(colors.bg)
+                                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                                    .clickable { minute = (minute + delta + 60) % 60 },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    color = colors.text
+                                )
+                            }
                         }
                     }
                 }
