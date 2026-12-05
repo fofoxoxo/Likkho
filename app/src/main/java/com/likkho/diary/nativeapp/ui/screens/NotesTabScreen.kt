@@ -191,7 +191,11 @@ fun NotesTabScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val effectivePlayerController = playerController ?: rememberVoiceNotePlayerController(repository)
+    val effectivePlayerController = if (playerController != null) {
+        playerController
+    } else {
+        rememberVoiceNotePlayerController(repository)
+    }
 
     var fallbackNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(nowMs == null) {
@@ -563,7 +567,7 @@ fun NotesTabScreen(
     pendingDeleteNote?.let { target ->
         val previewLabel = target.title.trim()
             .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
-            ?: if (target.isVoiceNote) "this voice note" else null
+            ?: (if (target.isVoiceNote) "this voice note" else null)
             ?: target.content.trim().lineSequence().firstOrNull()?.take(36)?.takeIf { it.isNotBlank() }
             ?: "this note"
         LikkhoHairlineDialog(

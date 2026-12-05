@@ -1581,6 +1581,12 @@ class NativeExportEngine(
         zos.closeEntry()
     }
 
+    private fun writeZipEntryFromFile(zos: ZipOutputStream, path: String, file: File) {
+        zos.putNextEntry(ZipEntry(path.trimStart('/')))
+        FileInputStream(file).use { copyStreamBuffered(it, zos) }
+        zos.closeEntry()
+    }
+
     private fun persistExtractedImageFile(srcFile: File, prefix: String): String {
         val id = "${prefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(4)}"
         val destFile = repository.resolveConfinedFile(repository.mediaImagesDir, id)

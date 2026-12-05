@@ -561,7 +561,7 @@ fun EverydayShellScreen(
         pendingDeleteNote?.let { target ->
             val previewLabel = target.title.trim()
                 .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
-                ?: if (target.isVoiceNote) "this voice note" else null
+                ?: (if (target.isVoiceNote) "this voice note" else null)
                 ?: target.content.trim().lineSequence().firstOrNull()?.take(36)?.takeIf { it.isNotBlank() }
                 ?: "this note"
             LikkhoHairlineDialog(
