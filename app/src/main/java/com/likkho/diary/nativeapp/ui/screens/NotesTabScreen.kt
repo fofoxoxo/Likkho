@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
@@ -37,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,15 +72,92 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+internal data class QuickNoteDayBucket(
+    val dayKey: String,
+    val dayStartMs: Long,
+    val notes: List<QuickNote>
+)
+
+internal fun quickNoteOriginTimestampMs(note: QuickNote): Long =
+    note.createdAt.takeIf { it > 0L }
+        ?: note.updatedAt.takeIf { it > 0L }
+        ?: System.currentTimeMillis()
+
+internal fun quickNoteDisplayTimestampMs(note: QuickNote): Long =
+    note.updatedAt.takeIf { it > 0L }
+        ?: note.createdAt.takeIf { it > 0L }
+        ?: System.currentTimeMillis()
+
+internal fun localDayKeyAndMidnight(epochMs: Long): Pair<String, Long> {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = epochMs
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val key = String.format(
+        Locale.ENGLISH,
+        "%04d-%02d-%02d",
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH)
+    )
+    return key to cal.timeInMillis
+}
+
+internal fun shiftLocalDays(dayStartMs: Long, deltaDays: Int): String {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = dayStartMs
+        add(Calendar.DAY_OF_YEAR, deltaDays)
+    }
+    return localDayKeyAndMidnight(cal.timeInMillis).first
+}
+
+internal fun formatWrappedDayTitle(
+    dayKey: String,
+    dayStartMs: Long,
+    yesterdayKey: String,
+    datePattern: String
+): String {
+    val dateLabel = runCatching {
+        SimpleDateFormat(datePattern, Locale.ENGLISH).format(Date(dayStartMs))
+    }.getOrElse {
+        SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(dayStartMs))
+    }
+    return if (dayKey == yesterdayKey) "Yesterday · $dateLabel" else dateLabel
+}
+
+internal fun quickNoteMatchesQuery(
+    note: QuickNote,
+    queryLower: String,
+    datePattern: String
+): Boolean {
+    if (queryLower.isEmpty()) return true
+    if (note.title.lowercase(Locale.getDefault()).contains(queryLower)) return true
+    if (note.content.lowercase(Locale.getDefault()).contains(queryLower)) return true
+    if (note.items.any { it.text.lowercase(Locale.getDefault()).contains(queryLower) }) return true
+    val originMs = quickNoteOriginTimestampMs(note)
+    val dateText = runCatching {
+        SimpleDateFormat(datePattern, Locale.ENGLISH).format(Date(originMs))
+    }.getOrElse {
+        SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(originMs))
+    }.lowercase(Locale.getDefault())
+    return dateText.contains(queryLower)
+}
 
 /**
  * Main Space Tab 1 — Quick Notes (`VaultMode.PRIMARY`).
  *
- * - Pure, silent Quick Notes (zero checklists, zero checkboxes, zero to-dos, zero notifications)
- * - Live search filtering
- * - Rectangular `+ Note` creation action & Home-Screen shortcut pinning (`Quick Notes`)
+ * - Today's quick notes appear as individual cards at the top.
+ * - As soon as a calendar day passes, all quick notes from each past day automatically
+ *   wrap into a single date-grouped log card (`03 Dec 2026`, `02 Dec 2026`, ...).
+ * - Tapping any wrapped date log opens all entries written on that date for reading/editing.
+ * - Pure, silent Quick Notes (zero checklists, zero checkboxes, zero to-dos, zero notifications).
  */
 @Composable
 fun NotesTabScreen(
@@ -88,10 +168,12 @@ fun NotesTabScreen(
     onNotesUpdated: (List<QuickNote>) -> Unit,
     datePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_DATE_FORMAT,
     timePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_TIME_FORMAT,
+    nowMs: Long? = null,
     onRequestCreateNote: (() -> Unit)? = null,
     onRequestReadNote: ((QuickNote) -> Unit)? = null,
     onRequestEditNote: ((QuickNote) -> Unit)? = null,
     onRequestDeleteNote: ((QuickNote) -> Unit)? = null,
+    onRequestOpenWrappedDay: ((String) -> Unit)? = null,
     externalFeedbackBanner: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -100,10 +182,22 @@ fun NotesTabScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    var fallbackNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(nowMs == null) {
+        if (nowMs == null) {
+            while (true) {
+                fallbackNowMs = System.currentTimeMillis()
+                delay(15_000L)
+            }
+        }
+    }
+    val effectiveNowMs = nowMs ?: fallbackNowMs
+
     var isCreatingNote by remember { mutableStateOf(false) }
     var readingNote by remember { mutableStateOf<QuickNote?>(null) }
     var editingNote by remember { mutableStateOf<QuickNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
+    var selectedWrappedDayKey by remember { mutableStateOf<String?>(null) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
     fun triggerCreateNote() {
@@ -122,8 +216,20 @@ fun NotesTabScreen(
         if (onRequestDeleteNote != null) onRequestDeleteNote(note) else pendingDeleteNote = note
     }
 
+    fun triggerOpenWrappedDay(dayKey: String) {
+        if (onRequestOpenWrappedDay != null) {
+            onRequestOpenWrappedDay(dayKey)
+        } else {
+            selectedWrappedDayKey = dayKey
+        }
+    }
+
     BackHandler(
-        enabled = isCreatingNote || editingNote != null || readingNote != null || pendingDeleteNote != null
+        enabled = isCreatingNote ||
+            editingNote != null ||
+            readingNote != null ||
+            pendingDeleteNote != null ||
+            selectedWrappedDayKey != null
     ) {
         when {
             pendingDeleteNote != null -> pendingDeleteNote = null
@@ -132,6 +238,7 @@ fun NotesTabScreen(
                 editingNote = null
                 readingNote = null
             }
+            selectedWrappedDayKey != null -> selectedWrappedDayKey = null
         }
     }
 
@@ -156,16 +263,52 @@ fun NotesTabScreen(
         }
     }
 
-    val filteredNotes = remember(notes, searchQuery) {
-        val q = searchQuery.trim().lowercase(Locale.getDefault())
-        notes
+    val (todayKey, todayMidnightMs) = remember(effectiveNowMs) {
+        localDayKeyAndMidnight(effectiveNowMs)
+    }
+    val yesterdayKey = remember(todayMidnightMs) {
+        shiftLocalDays(todayMidnightMs, -1)
+    }
+
+    val queryLower = remember(searchQuery) {
+        searchQuery.trim().lowercase(Locale.getDefault())
+    }
+
+    val filteredNotes = remember(notes, queryLower, datePattern) {
+        notes.filter { note -> quickNoteMatchesQuery(note, queryLower, datePattern) }
+    }
+
+    val todayNotes = remember(filteredNotes, todayKey) {
+        filteredNotes
             .filter { note ->
-                if (q.isEmpty()) return@filter true
-                note.title.lowercase(Locale.getDefault()).contains(q) ||
-                    note.content.lowercase(Locale.getDefault()).contains(q) ||
-                    note.items.any { it.text.lowercase(Locale.getDefault()).contains(q) }
+                localDayKeyAndMidnight(quickNoteOriginTimestampMs(note)).first >= todayKey
             }
             .sortedByDescending { maxOf(it.updatedAt, it.createdAt) }
+    }
+
+    val wrappedPastDays = remember(filteredNotes, todayKey) {
+        val grouped = LinkedHashMap<String, Pair<Long, MutableList<QuickNote>>>()
+        filteredNotes.forEach { note ->
+            val originMs = quickNoteOriginTimestampMs(note)
+            val (dayKey, dayStartMs) = localDayKeyAndMidnight(originMs)
+            if (dayKey < todayKey) {
+                val entry = grouped[dayKey]
+                if (entry == null) {
+                    grouped[dayKey] = dayStartMs to mutableListOf(note)
+                } else {
+                    entry.second.add(note)
+                }
+            }
+        }
+        grouped.entries
+            .map { (dayKey, pair) ->
+                QuickNoteDayBucket(
+                    dayKey = dayKey,
+                    dayStartMs = pair.first,
+                    notes = pair.second.sortedBy { quickNoteOriginTimestampMs(it) }
+                )
+            }
+            .sortedByDescending { it.dayStartMs }
     }
 
     val activeFeedback = externalFeedbackBanner?.takeIf { it.isNotBlank() } ?: feedbackBanner
@@ -176,9 +319,9 @@ fun NotesTabScreen(
             .background(colors.bg)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (filteredNotes.isEmpty()) {
+            if (todayNotes.isEmpty() && wrappedPastDays.isEmpty()) {
                 NotesEmptyState(
-                    hasSearchQuery = searchQuery.trim().isNotEmpty(),
+                    hasSearchQuery = queryLower.isNotEmpty(),
                     searchQuery = searchQuery,
                     onCreateNote = { triggerCreateNote() },
                     onPinShortcut = {
@@ -206,18 +349,51 @@ fun NotesTabScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(
-                        items = filteredNotes,
-                        key = { it.id }
-                    ) { note ->
-                        EverydayNoteCard(
-                            note = note,
-                            datePattern = datePattern,
-                            timePattern = timePattern,
-                            onRead = { triggerReadNote(note) },
-                            onEdit = { triggerEditNote(note) },
-                            onDelete = { triggerDeleteNote(note) }
-                        )
+                    if (todayNotes.isNotEmpty()) {
+                        if (wrappedPastDays.isNotEmpty()) {
+                            item(key = "section_today") {
+                                NotesSectionLabel(
+                                    label = "TODAY",
+                                    countText = "${todayNotes.size}"
+                                )
+                            }
+                        }
+                        items(
+                            items = todayNotes,
+                            key = { it.id }
+                        ) { note ->
+                            EverydayNoteCard(
+                                note = note,
+                                datePattern = datePattern,
+                                timePattern = timePattern,
+                                onRead = { triggerReadNote(note) },
+                                onEdit = { triggerEditNote(note) },
+                                onDelete = { triggerDeleteNote(note) }
+                            )
+                        }
+                    }
+
+                    if (wrappedPastDays.isNotEmpty()) {
+                        item(key = "section_previous_days") {
+                            NotesSectionLabel(
+                                label = "PREVIOUS DAYS",
+                                countText = "${wrappedPastDays.size} ${if (wrappedPastDays.size == 1) "day" else "days"}",
+                                modifier = Modifier.padding(top = if (todayNotes.isNotEmpty()) 6.dp else 0.dp)
+                            )
+                        }
+                        items(
+                            items = wrappedPastDays,
+                            key = { "wrapped_${it.dayKey}" }
+                        ) { bucket ->
+                            WrappedDayLogCard(
+                                bucket = bucket,
+                                yesterdayKey = yesterdayKey,
+                                datePattern = datePattern,
+                                timePattern = timePattern,
+                                isFiltered = queryLower.isNotEmpty(),
+                                onClick = { triggerOpenWrappedDay(bucket.dayKey) }
+                            )
+                        }
                     }
                 }
             }
@@ -256,6 +432,21 @@ fun NotesTabScreen(
             message = activeFeedback,
             bottomPadding = 76.dp,
             onDismiss = { feedbackBanner = null }
+        )
+    }
+
+    selectedWrappedDayKey?.let { dayKey ->
+        QuickNotesWrappedDayDialog(
+            dayKey = dayKey,
+            allNotes = notes,
+            searchQuery = searchQuery,
+            yesterdayKey = yesterdayKey,
+            datePattern = datePattern,
+            timePattern = timePattern,
+            onDismiss = { selectedWrappedDayKey = null },
+            onReadNote = { note -> triggerReadNote(note) },
+            onEditNote = { note -> triggerEditNote(note) },
+            onDeleteNote = { note -> triggerDeleteNote(note) }
         )
     }
 
@@ -338,6 +529,398 @@ fun NotesTabScreen(
     }
 }
 
+@Composable
+private fun NotesSectionLabel(
+    label: String,
+    countText: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = LikkhoTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            fontFamily = LikkhoFontFamilies.Mono,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 10.sp,
+            letterSpacing = 0.9.sp,
+            color = colors.muted
+        )
+        Text(
+            text = countText,
+            fontFamily = LikkhoFontFamilies.Mono,
+            fontWeight = FontWeight.Medium,
+            fontSize = 10.sp,
+            color = colors.muted
+        )
+    }
+}
+
+@Composable
+private fun WrappedDayLogCard(
+    bucket: QuickNoteDayBucket,
+    yesterdayKey: String,
+    datePattern: String,
+    timePattern: String,
+    isFiltered: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val dayTitle = remember(bucket.dayKey, bucket.dayStartMs, yesterdayKey, datePattern) {
+        formatWrappedDayTitle(bucket.dayKey, bucket.dayStartMs, yesterdayKey, datePattern)
+    }
+    val entryCountLabel = remember(bucket.notes.size, isFiltered) {
+        if (isFiltered) {
+            "${bucket.notes.size} ${if (bucket.notes.size == 1) "match" else "matches"}"
+        } else {
+            "${bucket.notes.size} ${if (bucket.notes.size == 1) "entry" else "entries"}"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.bg)
+            .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .background(colors.accent.copy(alpha = 0.08f))
+                        .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.45f), RectangleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Book,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = dayTitle,
+                    style = TextStyle(
+                        fontFamily = LikkhoTheme.dateTimeFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = colors.text,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(colors.accent.copy(alpha = 0.09f))
+                        .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.38f), RectangleShape)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = entryCountLabel,
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        color = colors.accent
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = "Open day log",
+                    tint = colors.muted,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+
+        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surface)
+                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val previewNotes = bucket.notes.take(3)
+            previewNotes.forEachIndexed { idx, note ->
+                val stampMs = quickNoteOriginTimestampMs(note)
+                val timeLabel = remember(note.id, stampMs, timePattern) {
+                    runCatching {
+                        SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(stampMs))
+                    }.getOrElse {
+                        SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date(stampMs))
+                    }
+                }
+                val snippet = remember(note.id, note.title, note.content, note.items) {
+                    val heading = note.title.trim()
+                        .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+                    val body = note.content
+                        .ifBlank { note.items.joinToString(" · ") { it.text } }
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    when {
+                        !heading.isNullOrBlank() && body.isNotBlank() -> "$heading — $body"
+                        !heading.isNullOrBlank() -> heading
+                        body.isNotBlank() -> body
+                        else -> "Empty note"
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = timeLabel,
+                        style = TextStyle(
+                            fontFamily = LikkhoTheme.dateTimeFont,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 10.sp,
+                            color = colors.muted,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = snippet,
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 12.sp,
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (idx < previewNotes.lastIndex || bucket.notes.size > 3) {
+                    HorizontalDivider(
+                        thickness = LikkhoHairlineBorder,
+                        color = colors.hairline.copy(alpha = 0.65f)
+                    )
+                }
+            }
+
+            if (bucket.notes.size > 3) {
+                val extra = bucket.notes.size - 3
+                Text(
+                    text = "+ $extra more ${if (extra == 1) "entry" else "entries"} · Tap to view",
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.sp,
+                    color = colors.accent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun QuickNotesWrappedDayDialog(
+    dayKey: String,
+    allNotes: List<QuickNote>,
+    searchQuery: String,
+    yesterdayKey: String,
+    datePattern: String,
+    timePattern: String,
+    onDismiss: () -> Unit,
+    onReadNote: (QuickNote) -> Unit,
+    onEditNote: (QuickNote) -> Unit,
+    onDeleteNote: (QuickNote) -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    var showAllEntriesDespiteSearch by remember(dayKey, searchQuery) { mutableStateOf(false) }
+
+    val allDayNotes = remember(allNotes, dayKey) {
+        allNotes
+            .filter { note -> localDayKeyAndMidnight(quickNoteOriginTimestampMs(note)).first == dayKey }
+            .sortedBy { quickNoteOriginTimestampMs(it) }
+    }
+
+    LaunchedEffect(allDayNotes.size) {
+        if (allDayNotes.isEmpty()) {
+            onDismiss()
+        }
+    }
+    if (allDayNotes.isEmpty()) return
+
+    val queryLower = remember(searchQuery) {
+        searchQuery.trim().lowercase(Locale.getDefault())
+    }
+    val displayedNotes = remember(allDayNotes, queryLower, datePattern, showAllEntriesDespiteSearch) {
+        if (queryLower.isEmpty() || showAllEntriesDespiteSearch) {
+            allDayNotes
+        } else {
+            val matched = allDayNotes.filter { quickNoteMatchesQuery(it, queryLower, datePattern) }
+            matched.ifEmpty { allDayNotes }
+        }
+    }
+
+    val dayStartMs = remember(allDayNotes) {
+        localDayKeyAndMidnight(quickNoteOriginTimestampMs(allDayNotes.first())).second
+    }
+    val dayTitle = remember(dayKey, dayStartMs, yesterdayKey, datePattern) {
+        formatWrappedDayTitle(dayKey, dayStartMs, yesterdayKey, datePattern)
+    }
+
+    LikkhoHairlineDialog(
+        onDismissRequest = onDismiss,
+        title = dayTitle,
+        subtitle = "${allDayNotes.size} ${if (allDayNotes.size == 1) "ENTRY" else "ENTRIES"} WRAPPED",
+        subtitleFontFamily = LikkhoFontFamilies.Mono,
+        leadingIcon = Icons.Outlined.Book,
+        maxWidth = 480.dp,
+        maxHeight = 660.dp,
+        bodyPadding = 14.dp,
+        footer = {
+            if (queryLower.isNotEmpty() && !showAllEntriesDespiteSearch && displayedNotes.size < allDayNotes.size) {
+                LikkhoDialogOutlineButton(
+                    text = "Show All (${allDayNotes.size})",
+                    onClick = { showAllEntriesDespiteSearch = true }
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            LikkhoDialogOutlineButton(
+                text = "Close",
+                onClick = onDismiss
+            )
+        }
+    ) {
+        displayedNotes.forEach { note ->
+            val stampMs = quickNoteOriginTimestampMs(note)
+            val timeLabel = remember(note.id, stampMs, timePattern) {
+                runCatching {
+                    SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(stampMs))
+                }.getOrElse {
+                    SimpleDateFormat("hh:mm:ss a", Locale.ENGLISH).format(Date(stampMs))
+                }
+            }
+            val customHeading = remember(note.id, note.title) {
+                note.title.trim().takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+            }
+            val bodyText = remember(note.id, note.content, note.items) {
+                note.content
+                    .ifBlank { note.items.joinToString("\n") { it.text } }
+                    .ifBlank { "Empty note" }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bg)
+                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                    .clickable { onReadNote(note) }
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = timeLabel,
+                        style = TextStyle(
+                            fontFamily = LikkhoTheme.dateTimeFont,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            color = colors.accent,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .background(colors.surface)
+                                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                                .clickable { onEditNote(note) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Edit note",
+                                tint = colors.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .background(colors.surface)
+                                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                                .clickable { onDeleteNote(note) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Delete note",
+                                tint = colors.crimson,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (!customHeading.isNullOrBlank()) {
+                    Text(
+                        text = customHeading,
+                        fontFamily = LikkhoFontFamilies.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = colors.text
+                    )
+                }
+
+                Text(
+                    text = bodyText,
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = colors.text,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                        .padding(10.dp)
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EverydayNoteCard(
@@ -352,7 +935,7 @@ private fun EverydayNoteCard(
     val haptic = LocalHapticFeedback.current
     var showActionsMenu by remember(note.id) { mutableStateOf(false) }
 
-    val stampMs = note.updatedAt.takeIf { it > 0L } ?: note.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+    val stampMs = quickNoteDisplayTimestampMs(note)
     val formattedStamp = remember(stampMs, datePattern, timePattern) {
         runCatching {
             SimpleDateFormat("$datePattern · $timePattern", Locale.ENGLISH).format(Date(stampMs))

@@ -106,7 +106,6 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.roundToLong
 
 private enum class EverydayTodoFilter(val label: String) {
@@ -155,6 +154,7 @@ fun EverydayShellScreen(
     var readingNote by remember { mutableStateOf<QuickNote?>(null) }
     var editingNote by remember { mutableStateOf<QuickNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
+    var selectedWrappedDayKey by rememberSaveable { mutableStateOf<String?>(null) }
     var noteFeedbackBanner by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(noteFeedbackBanner) {
@@ -223,7 +223,13 @@ fun EverydayShellScreen(
     }
 
     BackHandler(
-        enabled = pendingDeleteNote != null || isCreatingNote || editingNote != null || readingNote != null || showTodosSheet || isSearchOpen
+        enabled = pendingDeleteNote != null ||
+            isCreatingNote ||
+            editingNote != null ||
+            readingNote != null ||
+            selectedWrappedDayKey != null ||
+            showTodosSheet ||
+            isSearchOpen
     ) {
         when {
             pendingDeleteNote != null -> pendingDeleteNote = null
@@ -232,6 +238,7 @@ fun EverydayShellScreen(
                 editingNote = null
                 readingNote = null
             }
+            selectedWrappedDayKey != null -> selectedWrappedDayKey = null
             showTodosSheet -> {
                 if (isTodosSearchOpen) {
                     isTodosSearchOpen = false
@@ -336,10 +343,12 @@ fun EverydayShellScreen(
                         onNotesUpdated = onQuickNotesUpdated,
                         datePattern = datePattern,
                         timePattern = timePattern,
+                        nowMs = nowMs,
                         onRequestCreateNote = { isCreatingNote = true },
                         onRequestReadNote = { note -> readingNote = note },
                         onRequestEditNote = { note -> editingNote = note },
                         onRequestDeleteNote = { note -> pendingDeleteNote = note },
+                        onRequestOpenWrappedDay = { dayKey -> selectedWrappedDayKey = dayKey },
                         externalFeedbackBanner = noteFeedbackBanner,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -352,6 +361,25 @@ fun EverydayShellScreen(
             bottomPadding = 76.dp,
             onDismiss = onDismissStatusBanner
         )
+
+        selectedWrappedDayKey?.let { dayKey ->
+            val yesterdayKey = remember(nowMs / 60_000L) {
+                val todayMidnightMs = localDayKeyAndMidnight(nowMs).second
+                shiftLocalDays(todayMidnightMs, -1)
+            }
+            QuickNotesWrappedDayDialog(
+                dayKey = dayKey,
+                allNotes = quickNotes,
+                searchQuery = searchQuery,
+                yesterdayKey = yesterdayKey,
+                datePattern = datePattern,
+                timePattern = timePattern,
+                onDismiss = { selectedWrappedDayKey = null },
+                onReadNote = { note -> readingNote = note },
+                onEditNote = { note -> editingNote = note },
+                onDeleteNote = { note -> pendingDeleteNote = note }
+            )
+        }
 
         if (isCreatingNote || editingNote != null || readingNote != null) {
             QuickNoteModal(
@@ -812,12 +840,10 @@ private fun EverydayTodosSheet(
     val searchFocusRequester = remember { FocusRequester() }
 
     var listFilter by remember { mutableStateOf(EverydayTodoFilter.ACTIVE) }
-    var quickCaptureText by remember { mutableStateOf("") }
     var showCreateModal by remember { mutableStateOf(false) }
     var editingTodo by remember { mutableStateOf<TodoItem?>(null) }
     var pendingDeleteTodo by remember { mutableStateOf<TodoItem?>(null) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
-    var retentionDays by remember { mutableIntStateOf(repository.getTodoRetentionDays()) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -978,49 +1004,20 @@ private fun EverydayTodosSheet(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(colors.bg)
+                            .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                            .clickable { onToggleSearch() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .height(38.dp)
-                                .background(colors.bg)
-                                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                                .clickable {
-                                    val pinned = TodoNotificationScheduler.requestPinTodoHomeShortcut(context)
-                                    feedbackBanner = if (pinned) {
-                                        "To-Dos shortcut requested."
-                                    } else {
-                                        "Shortcut pinning is not supported on this launcher."
-                                    }
-                                }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Pin Shortcut",
-                                fontFamily = LikkhoFontFamilies.Sans,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp,
-                                color = colors.accent
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(colors.bg)
-                                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                                .clickable { onToggleSearch() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = "Search to-dos",
-                                tint = colors.text,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Search to-dos",
+                            tint = colors.text,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 } else {
                     Row(
@@ -1085,14 +1082,13 @@ private fun EverydayTodosSheet(
             }
             HorizontalDivider(thickness = 1.dp, color = colors.border)
 
-            // Filter Strip + Retention Badge
+            // Filter Strip (1x4 full width)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.surface)
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 EverydayTodoFilter.entries.forEach { filter ->
@@ -1100,7 +1096,8 @@ private fun EverydayTodosSheet(
                     val count = counts[filter] ?: 0
                     Row(
                         modifier = Modifier
-                            .height(30.dp)
+                            .weight(1f)
+                            .height(32.dp)
                             .background(if (selected) colors.accent else colors.bg)
                             .border(
                                 LikkhoHairlineBorder,
@@ -1108,16 +1105,18 @@ private fun EverydayTodosSheet(
                                 RectangleShape
                             )
                             .clickable { listFilter = filter }
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                     ) {
                         Text(
                             text = filter.label,
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             fontSize = 11.sp,
-                            color = if (selected) Color.White else colors.text
+                            color = if (selected) Color.White else colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "$count",
@@ -1126,121 +1125,10 @@ private fun EverydayTodosSheet(
                                 fontSize = 10.sp,
                                 color = if (selected) Color.White.copy(alpha = 0.9f) else colors.muted,
                                 fontFeatureSettings = "tnum"
-                            )
+                            ),
+                            maxLines = 1
                         )
                     }
-                }
-
-                Text(
-                    text = if (retentionDays <= 0) "Keep forever" else "Auto-clean: ${retentionDays}d",
-                    fontFamily = LikkhoFontFamilies.Mono,
-                    fontSize = 10.sp,
-                    color = colors.muted,
-                    modifier = Modifier
-                        .background(colors.bg)
-                        .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-            }
-            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-            // Fast Inline Add To-Do
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .background(colors.surface)
-                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (quickCaptureText.isEmpty()) {
-                        Text(
-                            text = "Add a to-do...",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 12.sp,
-                            color = colors.muted
-                        )
-                    }
-                    BasicTextField(
-                        value = quickCaptureText,
-                        onValueChange = { quickCaptureText = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 13.sp,
-                            color = colors.text
-                        ),
-                        cursorBrush = SolidColor(colors.accent),
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Sentences,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                val clean = quickCaptureText.trim()
-                                if (clean.isNotEmpty()) {
-                                    val now = System.currentTimeMillis()
-                                    val item = TodoItem(
-                                        id = "todo_${now}_${UUID.randomUUID().toString().take(4)}",
-                                        title = clean,
-                                        content = "",
-                                        isChecklist = false,
-                                        createdAt = now,
-                                        updatedAt = now
-                                    )
-                                    quickCaptureText = ""
-                                    persistUpsertTodo(item, "Added \"$clean\".")
-                                }
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .height(38.dp)
-                        .background(if (quickCaptureText.isNotBlank()) colors.accent else colors.surface)
-                        .border(
-                            LikkhoHairlineBorder,
-                            if (quickCaptureText.isNotBlank()) colors.accentHover else colors.border,
-                            RectangleShape
-                        )
-                        .clickable {
-                            val clean = quickCaptureText.trim()
-                            if (clean.isNotEmpty()) {
-                                val now = System.currentTimeMillis()
-                                val item = TodoItem(
-                                    id = "todo_${now}_${UUID.randomUUID().toString().take(4)}",
-                                    title = clean,
-                                    content = "",
-                                    isChecklist = false,
-                                    createdAt = now,
-                                    updatedAt = now
-                                )
-                                quickCaptureText = ""
-                                persistUpsertTodo(item, "Added \"$clean\".")
-                            }
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Add",
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        color = if (quickCaptureText.isNotBlank()) Color.White else colors.muted
-                    )
                 }
             }
             HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
@@ -1291,21 +1179,13 @@ private fun EverydayTodosSheet(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Add quick to-dos, pin priorities, set due-time alerts, or pin the To-Dos shortcut to your home screen.",
+                            text = "Tap + To-Do below to add quick to-dos, pin priorities, or set due-time alerts.",
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                             color = colors.muted,
                             textAlign = TextAlign.Center
                         )
-                        if (searchQuery.isBlank() && listFilter != EverydayTodoFilter.DONE) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            LikkhoDialogPrimaryButton(
-                                text = "New To-Do",
-                                leadingIcon = Icons.Outlined.Add,
-                                onClick = { showCreateModal = true }
-                            )
-                        }
                     }
                 }
             } else {
