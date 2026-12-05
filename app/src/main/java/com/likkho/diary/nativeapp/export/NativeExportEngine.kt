@@ -1124,16 +1124,35 @@ class NativeExportEngine(
                 writeDiaryMarkdownAndMediaToZip(zos, log, slug)
             }
 
-            // 2. Quick Notes & Checklists
+            // 2. Quick Notes & Voice Notes
             if (quickNotes.isNotEmpty()) {
-                val sb = StringBuilder("# Quick Notes & Checklists\n\n")
+                val sb = StringBuilder("# Quick Notes & Voice Notes\n\n")
+                val usedVoiceNames = HashSet<String>()
                 quickNotes.forEachIndexed { idx, note ->
                     val stamp = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US)
                         .format(Date(max(note.updatedAt, note.createdAt)))
-                    sb.append("## ").append(idx + 1).append(". ").append(note.title.ifBlank { "Untitled Note" })
+                    val heading = note.title.ifBlank {
+                        if (note.isVoiceNote) "Voice Note" else "Untitled Note"
+                    }
+                    sb.append("## ").append(idx + 1).append(". ").append(heading)
                     if (note.isDone) sb.append(" [Done]")
                     sb.append("\n")
                     sb.append("- **Updated:** ").append(stamp).append("\n")
+                    if (note.isVoiceNote) {
+                        val voiceFile = repository.resolveQuickVoiceAudioFile(note.audioFileId, note.audioFormat)
+                        if (voiceFile != null && voiceFile.exists() && voiceFile.length() > 0L) {
+                            var entryName = voiceFile.name
+                            if (!usedVoiceNames.add(entryName)) {
+                                entryName = "${idx + 1}_$entryName"
+                            }
+                            writeZipEntryFromFile(zos, "notes/voice/$entryName", voiceFile)
+                            sb.append("- **Audio:** notes/voice/").append(entryName)
+                            if (note.audioDurationMs > 0L) {
+                                sb.append(" (").append(note.audioDurationMs / 1000L).append("s)")
+                            }
+                            sb.append("\n")
+                        }
+                    }
                     if (note.isChecklist && note.items.isNotEmpty()) {
                         note.items.forEach { item ->
                             val mark = if (item.checked) "x" else " "

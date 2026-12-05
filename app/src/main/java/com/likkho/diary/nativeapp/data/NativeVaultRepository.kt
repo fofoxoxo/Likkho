@@ -108,6 +108,19 @@ data class AutoBackupState(
     val hasAuthorizedPersonalKey: Boolean = false
 )
 
+data class VoiceAudioStorageStats(
+    val localFileCount: Int = 0,
+    val localTotalBytes: Long = 0L,
+    val backupFolderLinked: Boolean = false,
+    val backupFolderName: String = "",
+    val backupFileCount: Int = 0,
+    val backupTotalBytes: Long = 0L,
+    val backupError: String? = null
+) {
+    val combinedTotalBytes: Long
+        get() = localTotalBytes + backupTotalBytes
+}
+
 /**
  * Isolated Dual-Vault Local Repository (Primary vs Covert Decoy Vault)
  *
@@ -139,6 +152,15 @@ class NativeVaultRepository(context: Context) {
 
     val mediaDocsDir: File
         get() = File(appContext.filesDir, MEDIA_DOCS_DIR).apply {
+            if (!exists()) mkdirs()
+            val nomedia = File(this, ".nomedia")
+            if (!nomedia.exists()) {
+                runCatching { nomedia.createNewFile() }
+            }
+        }
+
+    val quickVoiceNotesDir: File
+        get() = File(appContext.filesDir, QUICK_VOICE_NOTES_DIR).apply {
             if (!exists()) mkdirs()
             val nomedia = File(this, ".nomedia")
             if (!nomedia.exists()) {
@@ -222,6 +244,153 @@ class NativeVaultRepository(context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun createQuickVoiceAudioFile(fileId: String, format: String = "m4a"): File {
+        val cleanFmt = format.lowercase().trim().removePrefix(".").ifBlank { "m4a" }
+        val safeName = sanitizeFileId(fileId)
+        val finalName = if (safeName.endsWith(".$cleanFmt", ignoreCase = true)) {
+            safeName
+        } else {
+            "$safeName.$cleanFmt"
+        }
+        return resolveConfinedFile(quickVoiceNotesDir, finalName)
+    }
+
+    fun resolveQuickVoiceAudioFile(fileId: String?, preferredFormat: String? = "m4a"): File? {
+        if (fileId.isNullOrBlank()) return null
+        return try {
+            val safeName = sanitizeFileId(fileId)
+            val direct = resolveConfinedFile(quickVoiceNotesDir, safeName)
+            if (direct.exists() && direct.isFile && direct.length() > 0L) return direct
+
+            if (!preferredFormat.isNullOrBlank()) {
+                val cleanFmt = preferredFormat.lowercase().trim().removePrefix(".")
+                val byFmt = resolveConfinedFile(quickVoiceNotesDir, "$safeName.$cleanFmt")
+                if (byFmt.exists() && byFmt.isFile && byFmt.length() > 0L) return byFmt
+            }
+            for (ext in AUDIO_EXTENSIONS) {
+                val withExt = resolveConfinedFile(quickVoiceNotesDir, "$safeName.$ext")
+                if (withExt.exists() && withExt.isFile && withExt.length() > 0L) return withExt
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun deleteQuickVoiceAudioFile(fileId: String?, preferredFormat: String? = "m4a"): Boolean {
+        val target = resolveQuickVoiceAudioFile(fileId, preferredFormat) ?: return false
+        return runCatching { target.delete() }.getOrDefault(false)
+    }
+
+    fun computeVoiceAudioStorageStats(mode: VaultMode = VaultMode.PRIMARY): VoiceAudioStorageStats {
+        var localCount = 0
+        var localBytes = 0L
+        runCatching {
+            quickVoiceNotesDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name != ".nomedia" && !file.name.endsWith(".tmp")) {
+                    localCount++
+                    localBytes += file.length().coerceAtLeast(0L)
+                }
+            }
+        }
+
+        val safState = getSafFolderLinkState(mode)
+        val treeUri = safState.treeUri
+        if (treeUri == null) {
+            return VoiceAudioStorageStats(
+                localFileCount = localCount,
+                localTotalBytes = localBytes,
+                backupFolderLinked = false,
+                backupFolderName = safState.displayName,
+                backupError = if (safState.status == SafLinkStatus.PERMISSION_REVOKED) {
+                    "Backup folder permission revoked"
+                } else {
+                    null
+                }
+            )
+        }
+
+        var backupCount = 0
+        var backupBytes = 0L
+        var backupErr: String? = null
+        try {
+            val cfg = VaultConfig.forMode(mode)
+            val resolver = appContext.contentResolver
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val safFolderId = findSafChildDocId(resolver, treeUri, rootDocId, cfg.safFolderName)
+            if (safFolderId != null) {
+                val voiceDirId = findSafChildDocId(resolver, treeUri, safFolderId, VOICE_AUDIO_SAF_SUBFOLDER)
+                if (voiceDirId != null) {
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, voiceDirId)
+                    val projection = arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE
+                    )
+                    resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val name = cursor.getString(1).orEmpty()
+                            val mime = cursor.getString(2).orEmpty()
+                            if (name.isBlank() ||
+                                name == ".nomedia" ||
+                                name.endsWith(".tmp") ||
+                                mime == DocumentsContract.Document.MIME_TYPE_DIR
+                            ) {
+                                continue
+                            }
+                            var size = if (!cursor.isNull(3)) cursor.getLong(3) else 0L
+                            if (size <= 0L) {
+                                val docId = cursor.getString(0)
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                runCatching {
+                                    resolver.openAssetFileDescriptor(docUri, "r")?.use { afd ->
+                                        if (afd.length > 0L) size = afd.length
+                                    }
+                                }
+                            }
+                            backupCount++
+                            backupBytes += size.coerceAtLeast(0L)
+                        }
+                    }
+                }
+            }
+        } catch (err: Exception) {
+            backupErr = err.message ?: "Unable to read backup storage"
+        }
+
+        return VoiceAudioStorageStats(
+            localFileCount = localCount,
+            localTotalBytes = localBytes,
+            backupFolderLinked = true,
+            backupFolderName = "${safState.displayName.ifEmpty { "Selected Folder" }}/${VaultConfig.forMode(mode).safFolderName}",
+            backupFileCount = backupCount,
+            backupTotalBytes = backupBytes,
+            backupError = backupErr
+        )
+    }
+
+    private fun findSafChildDocId(
+        resolver: android.content.ContentResolver,
+        treeUri: Uri,
+        parentDocId: String,
+        targetName: String
+    ): String? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        )
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                if (targetName == cursor.getString(1)) {
+                    return cursor.getString(0)
+                }
+            }
+        }
+        return null
     }
 
     fun resolveExistingDocumentFile(id: String): File? {
@@ -1828,6 +1997,7 @@ class NativeVaultRepository(context: Context) {
         mediaImagesDir.deleteRecursively()
         mediaAudioDir.deleteRecursively()
         mediaDocsDir.deleteRecursively()
+        quickVoiceNotesDir.deleteRecursively()
         previewCacheDir.deleteRecursively()
         File(appContext.filesDir, "likkho_internal_data").deleteRecursively()
         safPrefs.edit().clear().apply()
@@ -1941,6 +2111,8 @@ class NativeVaultRepository(context: Context) {
         private const val MEDIA_IMAGES_DIR = "likkho_media"
         private const val MEDIA_AUDIO_DIR = "likkho_audio"
         private const val MEDIA_DOCS_DIR = "likkho_docs"
+        private const val QUICK_VOICE_NOTES_DIR = "likkho_voice_notes"
+        const val VOICE_AUDIO_SAF_SUBFOLDER = "voice_notes"
         private const val PREVIEW_CACHE_DIR = "likkho_previews"
         const val DOCUMENT_ID_PREFIX = "lkdoc_"
         const val SECRET_MEDIA_ID_PREFIX = "lksec_"

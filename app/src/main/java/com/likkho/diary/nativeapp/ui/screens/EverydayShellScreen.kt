@@ -56,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -87,6 +88,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.likkho.diary.nativeapp.VoiceNoteRecordingService
+import com.likkho.diary.nativeapp.VoiceRecordingStatus
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.model.QuickNote
 import com.likkho.diary.nativeapp.model.TodoItem
@@ -137,12 +140,16 @@ fun EverydayShellScreen(
     onOpenSettings: () -> Unit,
     onQuickNotesUpdated: (List<QuickNote>) -> Unit,
     onTodosUpdated: (List<TodoItem>) -> Unit = {},
+    onSystemPickerStateChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+
+    val voicePlayerController = rememberVoiceNotePlayerController(repository)
+    val voiceRecordingState by VoiceNoteRecordingService.state.collectAsState()
 
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -152,11 +159,69 @@ fun EverydayShellScreen(
     var todosSearchQuery by rememberSaveable { mutableStateOf("") }
 
     var isCreatingNote by remember { mutableStateOf(false) }
+    var showVoiceRecorderModal by rememberSaveable { mutableStateOf(false) }
+    var awaitingVoiceSaveCompletion by remember { mutableStateOf(false) }
     var readingNote by remember { mutableStateOf<QuickNote?>(null) }
     var editingNote by remember { mutableStateOf<QuickNote?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<QuickNote?>(null) }
     var selectedWrappedDayKey by rememberSaveable { mutableStateOf<String?>(null) }
     var noteFeedbackBanner by remember { mutableStateOf<String?>(null) }
+
+    fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    val voicePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        onSystemPickerStateChanged(false)
+        if (hasMicPermission()) {
+            VoiceNoteRecordingService.clearError()
+            if (VoiceNoteRecordingService.state.value.status == VoiceRecordingStatus.IDLE) {
+                VoiceNoteRecordingService.startRecording(context)
+            }
+            showVoiceRecorderModal = true
+        } else {
+            noteFeedbackBanner = "Microphone permission is required for Voice Notes."
+        }
+    }
+
+    fun requestVoicePermissionsAndStart() {
+        val perms = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+        onSystemPickerStateChanged(true)
+        runCatching { voicePermLauncher.launch(perms) }
+            .onFailure { onSystemPickerStateChanged(false) }
+    }
+
+    fun openVoiceNoteRecorder() {
+        if (voiceRecordingState.isActive || voiceRecordingState.status == VoiceRecordingStatus.SAVING) {
+            showVoiceRecorderModal = true
+        } else if (hasMicPermission()) {
+            VoiceNoteRecordingService.clearError()
+            VoiceNoteRecordingService.startRecording(context)
+            showVoiceRecorderModal = true
+        } else {
+            requestVoicePermissionsAndStart()
+        }
+    }
+
+    LaunchedEffect(awaitingVoiceSaveCompletion, voiceRecordingState.status) {
+        if (awaitingVoiceSaveCompletion && voiceRecordingState.status == VoiceRecordingStatus.IDLE) {
+            awaitingVoiceSaveCompletion = false
+            showVoiceRecorderModal = false
+        }
+    }
 
     LaunchedEffect(noteFeedbackBanner) {
         if (noteFeedbackBanner != null) {
@@ -225,6 +290,7 @@ fun EverydayShellScreen(
 
     BackHandler(
         enabled = pendingDeleteNote != null ||
+            showVoiceRecorderModal ||
             isCreatingNote ||
             editingNote != null ||
             readingNote != null ||
@@ -234,6 +300,11 @@ fun EverydayShellScreen(
     ) {
         when {
             pendingDeleteNote != null -> pendingDeleteNote = null
+            showVoiceRecorderModal -> {
+                if (voiceRecordingState.status != VoiceRecordingStatus.SAVING) {
+                    showVoiceRecorderModal = false
+                }
+            }
             isCreatingNote || editingNote != null || readingNote != null -> {
                 isCreatingNote = false
                 editingNote = null
@@ -277,7 +348,10 @@ fun EverydayShellScreen(
                     isSearchOpen = false
                     searchQuery = ""
                 },
-                onLockApp = onLockApp,
+                onLockApp = {
+                    voicePlayerController.stop()
+                    onLockApp()
+                },
                 onOpenSettings = onOpenSettings
             )
 
@@ -319,6 +393,13 @@ fun EverydayShellScreen(
                 onOpenClockSettings = onOpenSettings
             )
 
+            ActiveVoiceRecordingBanner(
+                recordingState = voiceRecordingState,
+                onOpenModal = { showVoiceRecorderModal = true },
+                onTogglePause = { VoiceNoteRecordingService.togglePause(context) },
+                onStopAndSave = { VoiceNoteRecordingService.stopAndSave(context) }
+            )
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -345,7 +426,9 @@ fun EverydayShellScreen(
                         datePattern = datePattern,
                         timePattern = timePattern,
                         nowMs = nowMs,
+                        playerController = voicePlayerController,
                         onRequestCreateNote = { isCreatingNote = true },
+                        onRequestVoiceNote = { openVoiceNoteRecorder() },
                         onRequestReadNote = { note -> readingNote = note },
                         onRequestEditNote = { note -> editingNote = note },
                         onRequestDeleteNote = { note -> pendingDeleteNote = note },
@@ -387,6 +470,7 @@ fun EverydayShellScreen(
                 yesterdayKey = yesterdayKey,
                 datePattern = datePattern,
                 timePattern = timePattern,
+                playerController = voicePlayerController,
                 onDismiss = { selectedWrappedDayKey = null },
                 onReadNote = { note -> readingNote = note },
                 onEditNote = { note -> editingNote = note },
@@ -394,7 +478,21 @@ fun EverydayShellScreen(
             )
         }
 
-        if (isCreatingNote || editingNote != null || readingNote != null) {
+        val activeEditVoice = editingNote?.takeIf { it.isVoiceNote }
+        if (activeEditVoice != null) {
+            VoiceNoteEditMetadataModal(
+                note = activeEditVoice,
+                onDismiss = { editingNote = null },
+                onSave = { updatedVoice ->
+                    val nextNotes = quickNotes.map { if (it.id == updatedVoice.id) updatedVoice else it }
+                    persistNotesSilently(
+                        nextNotes = nextNotes,
+                        feedback = "Voice Note updated."
+                    )
+                    editingNote = null
+                }
+            )
+        } else if (isCreatingNote || editingNote != null || readingNote != null) {
             QuickNoteModal(
                 initialNote = editingNote ?: readingNote,
                 initialReadOnly = readingNote != null && editingNote == null && !isCreatingNote,
@@ -429,14 +527,46 @@ fun EverydayShellScreen(
             )
         }
 
+        if (showVoiceRecorderModal) {
+            VoiceNoteRecorderModal(
+                recordingState = voiceRecordingState,
+                hasMicPermission = hasMicPermission(),
+                onRequestMicPermission = { requestVoicePermissionsAndStart() },
+                onStartRecording = {
+                    VoiceNoteRecordingService.clearError()
+                    VoiceNoteRecordingService.startRecording(context)
+                },
+                onTogglePause = { VoiceNoteRecordingService.togglePause(context) },
+                onStopAndSave = { titleDraft, noteDraft ->
+                    if (!awaitingVoiceSaveCompletion) {
+                        awaitingVoiceSaveCompletion = true
+                        VoiceNoteRecordingService.stopAndSave(
+                            context = context,
+                            titleDraft = titleDraft,
+                            noteDraft = noteDraft
+                        )
+                    }
+                },
+                onDiscard = {
+                    VoiceNoteRecordingService.discardRecording(context)
+                    awaitingVoiceSaveCompletion = false
+                    showVoiceRecorderModal = false
+                },
+                onKeepInBackgroundAndClose = {
+                    showVoiceRecorderModal = false
+                }
+            )
+        }
+
         pendingDeleteNote?.let { target ->
             val previewLabel = target.title.trim()
                 .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+                ?: if (target.isVoiceNote) "this voice note" else null
                 ?: target.content.trim().lineSequence().firstOrNull()?.take(36)?.takeIf { it.isNotBlank() }
                 ?: "this note"
             LikkhoHairlineDialog(
                 onDismissRequest = { pendingDeleteNote = null },
-                title = "Delete Note",
+                title = if (target.isVoiceNote) "Delete Voice Note" else "Delete Note",
                 leadingIcon = Icons.Outlined.WarningAmber,
                 leadingIconTint = colors.crimson,
                 borderColor = colors.crimson,
@@ -452,10 +582,18 @@ fun EverydayShellScreen(
                         bgColor = colors.crimson,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (target.isVoiceNote) {
+                                if (voicePlayerController.activeNoteId == target.id) {
+                                    voicePlayerController.stop()
+                                }
+                                scope.launch(Dispatchers.IO) {
+                                    repository.deleteQuickVoiceAudioFile(target.audioFileId, target.audioFormat)
+                                }
+                            }
                             val remaining = quickNotes.filterNot { it.id == target.id }
                             persistNotesSilently(
                                 nextNotes = remaining,
-                                feedback = "Deleted note."
+                                feedback = if (target.isVoiceNote) "Deleted voice note." else "Deleted note."
                             )
                             pendingDeleteNote = null
                         }

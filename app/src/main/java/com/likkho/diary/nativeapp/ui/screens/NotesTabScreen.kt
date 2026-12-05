@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.DropdownMenu
@@ -145,6 +146,9 @@ internal fun quickNoteMatchesQuery(
     if (note.title.lowercase(Locale.getDefault()).contains(queryLower)) return true
     if (note.content.lowercase(Locale.getDefault()).contains(queryLower)) return true
     if (note.items.any { it.text.lowercase(Locale.getDefault()).contains(queryLower) }) return true
+    if (note.isVoiceNote && ("voice".contains(queryLower) || "audio".contains(queryLower) || "mic".contains(queryLower))) {
+        return true
+    }
     val originMs = quickNoteOriginTimestampMs(note)
     val dateText = runCatching {
         SimpleDateFormat(datePattern, Locale.ENGLISH).format(Date(originMs))
@@ -173,7 +177,9 @@ fun NotesTabScreen(
     datePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_DATE_FORMAT,
     timePattern: String = NativeVaultRepository.DEFAULT_HOMEPAGE_TIME_FORMAT,
     nowMs: Long? = null,
+    playerController: VoiceNotePlayerController? = null,
     onRequestCreateNote: (() -> Unit)? = null,
+    onRequestVoiceNote: (() -> Unit)? = null,
     onRequestReadNote: ((QuickNote) -> Unit)? = null,
     onRequestEditNote: ((QuickNote) -> Unit)? = null,
     onRequestDeleteNote: ((QuickNote) -> Unit)? = null,
@@ -185,6 +191,7 @@ fun NotesTabScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val effectivePlayerController = playerController ?: rememberVoiceNotePlayerController(repository)
 
     var fallbackNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(nowMs == null) {
@@ -366,14 +373,27 @@ fun NotesTabScreen(
                             items = todayNotes,
                             key = { it.id }
                         ) { note ->
-                            EverydayNoteCard(
-                                note = note,
-                                datePattern = datePattern,
-                                timePattern = timePattern,
-                                onRead = { triggerReadNote(note) },
-                                onEdit = { triggerEditNote(note) },
-                                onDelete = { triggerDeleteNote(note) }
-                            )
+                            if (note.isVoiceNote) {
+                                EverydayVoiceNoteCard(
+                                    note = note,
+                                    playerController = effectivePlayerController,
+                                    datePattern = datePattern,
+                                    timePattern = timePattern,
+                                    compactTimeOnly = false,
+                                    showInlineActionButtons = false,
+                                    onEditMetadata = { triggerEditNote(note) },
+                                    onDelete = { triggerDeleteNote(note) }
+                                )
+                            } else {
+                                EverydayNoteCard(
+                                    note = note,
+                                    datePattern = datePattern,
+                                    timePattern = timePattern,
+                                    onRead = { triggerReadNote(note) },
+                                    onEdit = { triggerEditNote(note) },
+                                    onDelete = { triggerDeleteNote(note) }
+                                )
+                            }
                         }
                     }
 
@@ -402,33 +422,58 @@ fun NotesTabScreen(
             }
         }
 
-        // Bottom-Right Floating Action Button (+ Add Note)
+        // Bottom-Right Floating Action Cluster (Mic + Add Note)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp)
-                .height(44.dp)
-                .shadow(4.dp, RectangleShape)
-                .background(colors.accent)
-                .border(LikkhoHairlineBorder, colors.accentHover, RectangleShape)
-                .clickable { triggerCreateNote() }
-                .padding(horizontal = 16.dp),
+                .padding(end = 16.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Add,
-                contentDescription = "Add Note",
-                tint = Color.White,
-                modifier = Modifier.size(17.dp)
-            )
-            Text(
-                text = "Add Note",
-                fontFamily = LikkhoFontFamilies.Sans,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-                color = Color.White
-            )
+            if (onRequestVoiceNote != null) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .shadow(4.dp, RectangleShape)
+                        .background(colors.surface)
+                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                        .clickable { onRequestVoiceNote() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = "Record Voice Note",
+                        tint = colors.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .height(44.dp)
+                    .shadow(4.dp, RectangleShape)
+                    .background(colors.accent)
+                    .border(LikkhoHairlineBorder, colors.accentHover, RectangleShape)
+                    .clickable { triggerCreateNote() }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = "Add Note",
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = "Add Note",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = Color.White
+                )
+            }
         }
 
         LikkhoFloatingToast(
@@ -458,6 +503,7 @@ fun NotesTabScreen(
             yesterdayKey = yesterdayKey,
             datePattern = datePattern,
             timePattern = timePattern,
+            playerController = effectivePlayerController,
             onDismiss = { selectedWrappedDayKey = null },
             onReadNote = { note -> triggerReadNote(note) },
             onEditNote = { note -> triggerEditNote(note) },
@@ -465,7 +511,21 @@ fun NotesTabScreen(
         )
     }
 
-    if (isCreatingNote || editingNote != null || readingNote != null) {
+    val activeEditVoice = editingNote?.takeIf { it.isVoiceNote }
+    if (activeEditVoice != null) {
+        VoiceNoteEditMetadataModal(
+            note = activeEditVoice,
+            onDismiss = { editingNote = null },
+            onSave = { updatedVoice ->
+                val nextNotes = notes.map { if (it.id == updatedVoice.id) updatedVoice else it }
+                persistSilently(
+                    nextNotes = nextNotes,
+                    feedback = "Voice Note updated."
+                )
+                editingNote = null
+            }
+        )
+    } else if (isCreatingNote || editingNote != null || readingNote != null) {
         QuickNoteModal(
             initialNote = editingNote ?: readingNote,
             initialReadOnly = readingNote != null && editingNote == null && !isCreatingNote,
@@ -503,11 +563,12 @@ fun NotesTabScreen(
     pendingDeleteNote?.let { target ->
         val previewLabel = target.title.trim()
             .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+            ?: if (target.isVoiceNote) "this voice note" else null
             ?: target.content.trim().lineSequence().firstOrNull()?.take(36)?.takeIf { it.isNotBlank() }
             ?: "this note"
         LikkhoHairlineDialog(
             onDismissRequest = { pendingDeleteNote = null },
-            title = "Delete Note",
+            title = if (target.isVoiceNote) "Delete Voice Note" else "Delete Note",
             leadingIcon = Icons.Outlined.WarningAmber,
             leadingIconTint = colors.crimson,
             borderColor = colors.crimson,
@@ -523,10 +584,18 @@ fun NotesTabScreen(
                     bgColor = colors.crimson,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (target.isVoiceNote) {
+                            if (effectivePlayerController.activeNoteId == target.id) {
+                                effectivePlayerController.stop()
+                            }
+                            scope.launch(Dispatchers.IO) {
+                                repository.deleteQuickVoiceAudioFile(target.audioFileId, target.audioFormat)
+                            }
+                        }
                         val remaining = notes.filterNot { it.id == target.id }
                         persistSilently(
                             nextNotes = remaining,
-                            feedback = "Deleted note."
+                            feedback = if (target.isVoiceNote) "Deleted voice note." else "Deleted note."
                         )
                         pendingDeleteNote = null
                     }
@@ -676,6 +745,7 @@ internal fun QuickNotesWrappedDayPage(
     yesterdayKey: String,
     datePattern: String,
     timePattern: String,
+    playerController: VoiceNotePlayerController,
     onDismiss: () -> Unit,
     onReadNote: (QuickNote) -> Unit,
     onEditNote: (QuickNote) -> Unit,
@@ -810,32 +880,44 @@ internal fun QuickNotesWrappedDayPage(
                 items = displayedNotes,
                 key = { it.id }
             ) { note ->
-                val stampMs = quickNoteOriginTimestampMs(note)
-                val timeLabel = remember(note.id, stampMs, timePattern) {
-                    runCatching {
-                        SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(stampMs))
-                    }.getOrElse {
-                        SimpleDateFormat("hh:mm:ss a", Locale.ENGLISH).format(Date(stampMs))
+                if (note.isVoiceNote) {
+                    EverydayVoiceNoteCard(
+                        note = note,
+                        playerController = playerController,
+                        datePattern = datePattern,
+                        timePattern = timePattern,
+                        compactTimeOnly = true,
+                        showInlineActionButtons = true,
+                        onEditMetadata = { onEditNote(note) },
+                        onDelete = { onDeleteNote(note) }
+                    )
+                } else {
+                    val stampMs = quickNoteOriginTimestampMs(note)
+                    val timeLabel = remember(note.id, stampMs, timePattern) {
+                        runCatching {
+                            SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(stampMs))
+                        }.getOrElse {
+                            SimpleDateFormat("hh:mm:ss a", Locale.ENGLISH).format(Date(stampMs))
+                        }
                     }
-                }
-                val customHeading = remember(note.id, note.title) {
-                    note.title.trim().takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
-                }
-                val bodyText = remember(note.id, note.content, note.items) {
-                    note.content
-                        .ifBlank { note.items.joinToString("\n") { it.text } }
-                        .ifBlank { "Empty note" }
-                }
+                    val customHeading = remember(note.id, note.title) {
+                        note.title.trim().takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+                    }
+                    val bodyText = remember(note.id, note.content, note.items) {
+                        note.content
+                            .ifBlank { note.items.joinToString("\n") { it.text } }
+                            .ifBlank { "Empty note" }
+                    }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.bg)
-                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                        .clickable { onReadNote(note) }
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.bg)
+                            .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                            .clickable { onReadNote(note) }
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -915,6 +997,7 @@ internal fun QuickNotesWrappedDayPage(
                             .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
                             .padding(10.dp)
                     )
+                    }
                 }
             }
         }

@@ -311,6 +311,9 @@ class NativeMainActivity : FragmentActivity() {
                                             },
                                             onTodosUpdated = { updatedTodos ->
                                                 todos = updatedTodos
+                                            },
+                                            onSystemPickerStateChanged = { isOpen ->
+                                                isSystemPickerActive = isOpen
                                             }
                                         )
                                     } else {

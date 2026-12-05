@@ -48,10 +48,13 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -112,6 +115,7 @@ import com.likkho.diary.nativeapp.data.AutoBackupState
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.data.SafFolderLinkState
 import com.likkho.diary.nativeapp.data.SafLinkStatus
+import com.likkho.diary.nativeapp.data.VoiceAudioStorageStats
 import com.likkho.diary.nativeapp.export.NativeExportEngine
 import com.likkho.diary.nativeapp.media.NativeMediaEngine
 import com.likkho.diary.nativeapp.model.DiaryLog
@@ -167,7 +171,7 @@ private data class GithubUpdateCheckResult(
     val error: String? = null
 )
 
-private const val APP_CURRENT_VERSION = "4.0.0"
+private const val APP_CURRENT_VERSION = "4.0.1"
 private const val DEFAULT_GITHUB_REPO = "fofoxoxo/Likkho"
 private const val AUTHOR_NAME = "Abhishek Giri"
 private const val AUTHOR_EMAIL = "abhishekgiri.dev@gmail.com"
@@ -282,6 +286,11 @@ fun SettingsScreen(
     var autoBackupFolderLockedByKey by remember(vaultMode) { mutableStateOf(false) }
     var showAutoBackupDialog by remember { mutableStateOf(false) }
 
+    // Voice Quick Notes storage viewer state (Main Space only)
+    var showVoiceStorageDialog by remember { mutableStateOf(false) }
+    var voiceStorageStats by remember(vaultMode) { mutableStateOf<VoiceAudioStorageStats?>(null) }
+    var isLoadingVoiceStorage by remember { mutableStateOf(false) }
+
     suspend fun refreshAutoBackupState() {
         val freshState = withContext(Dispatchers.IO) { repository.getAutoBackupState(vaultMode) }
         val freshSaf = withContext(Dispatchers.IO) { repository.getSafFolderLinkState(vaultMode) }
@@ -302,16 +311,36 @@ fun SettingsScreen(
         autoBackupRequiresKey = hasSavedKey || lockedByKey
     }
 
+    suspend fun refreshVoiceStorageStats() {
+        if (vaultMode != VaultMode.PRIMARY) return
+        isLoadingVoiceStorage = true
+        try {
+            voiceStorageStats = withContext(Dispatchers.IO) {
+                repository.computeVoiceAudioStorageStats(VaultMode.PRIMARY)
+            }
+        } finally {
+            isLoadingVoiceStorage = false
+        }
+    }
+
     LaunchedEffect(vaultMode, currentSubPage) {
         if (currentSubPage == SettingsSubPage.MAIN) {
             refreshAutoBackupState()
+            if (vaultMode == VaultMode.PRIMARY) {
+                refreshVoiceStorageStats()
+            }
         }
     }
 
     DisposableEffect(lifecycleOwner, vaultMode) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch { refreshAutoBackupState() }
+                scope.launch {
+                    refreshAutoBackupState()
+                    if (vaultMode == VaultMode.PRIMARY) {
+                        refreshVoiceStorageStats()
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -504,6 +533,7 @@ fun SettingsScreen(
         when {
             showStartDatePicker -> showStartDatePicker = false
             showEndDatePicker -> showEndDatePicker = false
+            showVoiceStorageDialog -> showVoiceStorageDialog = false
             showAutoBackupDialog -> showAutoBackupDialog = false
             showPasscodeDialog -> showPasscodeDialog = false
             showDaysCounterDialog -> showDaysCounterDialog = false
@@ -898,6 +928,23 @@ fun SettingsScreen(
                         }
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    SettingsNavRow(
+                        icon = Icons.Outlined.Storage,
+                        title = "Voice Notes Storage",
+                        subtitle = voiceStorageStats?.let { st ->
+                            val backupSummary = if (st.backupFolderLinked) {
+                                "${st.backupFileCount} backup (${formatCompactAudioSize(st.backupTotalBytes)})"
+                            } else {
+                                "backup not linked"
+                            }
+                            "${st.localFileCount} in-app (${formatCompactAudioSize(st.localTotalBytes)}) · $backupSummary"
+                        } ?: "Check audio storage in app & backup folder",
+                        onClick = {
+                            showVoiceStorageDialog = true
+                            scope.launch { refreshVoiceStorageStats() }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -914,7 +961,7 @@ fun SettingsScreen(
                             color = colors.muted
                         )
                         Text(
-                            text = "Included: Quick Notes · Documents · Passwords",
+                            text = "Included: Quick Notes · Voice Audio · Documents · Passwords",
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
@@ -1654,6 +1701,211 @@ fun SettingsScreen(
             },
             onDismiss = { showAutoBackupDialog = false }
         )
+    }
+
+    // ==================== Voice Notes Storage Pop-up ====================
+    if (showVoiceStorageDialog) {
+        val stats = voiceStorageStats
+        LikkhoHairlineDialog(
+            onDismissRequest = { showVoiceStorageDialog = false },
+            title = "Voice Notes Storage",
+            subtitle = "VOICE AUDIO · APP & BACKUP",
+            leadingIcon = Icons.Outlined.Storage,
+            maxWidth = 420.dp,
+            footer = {
+                LikkhoDialogOutlineButton(
+                    text = if (isLoadingVoiceStorage) "Scanning..." else "Refresh",
+                    leadingIcon = Icons.Outlined.Refresh,
+                    enabled = !isLoadingVoiceStorage,
+                    onClick = { scope.launch { refreshVoiceStorageStats() } }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                LikkhoDialogPrimaryButton(
+                    text = "Close",
+                    onClick = { showVoiceStorageDialog = false }
+                )
+            }
+        ) {
+            if (isLoadingVoiceStorage && stats == null) {
+                LinearProgressIndicator(
+                    color = colors.accent,
+                    trackColor = colors.hairline,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Scanning in-app and backup voice audio files...",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 12.sp,
+                    color = colors.muted
+                )
+            } else {
+                val safeStats = stats ?: VoiceAudioStorageStats()
+                if (isLoadingVoiceStorage) {
+                    LinearProgressIndicator(
+                        color = colors.accent,
+                        trackColor = colors.hairline,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // 1. In-app storage breakdown
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .border(1.dp, colors.border)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "IN-APP STORAGE",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.6.sp,
+                        color = colors.muted
+                    )
+                    Text(
+                        text = "${formatCompactAudioSize(safeStats.localTotalBytes)} · ${safeStats.localFileCount} ${if (safeStats.localFileCount == 1) "file" else "files"}",
+                        fontFamily = LikkhoFontFamilies.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = colors.text
+                    )
+                    Text(
+                        text = "Stored unencrypted in private app audio folder (.nomedia)",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 11.sp,
+                        color = colors.muted
+                    )
+                }
+
+                // 2. Backup folder breakdown
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .border(1.dp, colors.border)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "BACKUP FOLDER STORAGE",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.6.sp,
+                        color = colors.muted
+                    )
+                    if (safeStats.backupFolderLinked) {
+                        Text(
+                            text = "${formatCompactAudioSize(safeStats.backupTotalBytes)} · ${safeStats.backupFileCount} ${if (safeStats.backupFileCount == 1) "file" else "files"}",
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = colors.text
+                        )
+                        Text(
+                            text = "${safeStats.backupFolderName.ifBlank { "Selected Folder" }}/voice_notes",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontSize = 10.sp,
+                            color = colors.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Locked with your backup key (.lkvn · AES-CTR)",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 11.sp,
+                            color = colors.muted
+                        )
+                        if (!safeStats.backupError.isNullOrBlank()) {
+                            Text(
+                                text = safeStats.backupError,
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 11.sp,
+                                color = colors.crimson
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Not linked",
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = colors.muted
+                        )
+                        Text(
+                            text = "Link a folder in Backup & Restore to store unencrypted audio copies in the same .lk_store folder.",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = colors.muted
+                        )
+                    }
+                }
+
+                // 3. Combined Audio Total
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.bg)
+                        .border(1.dp, colors.hairline)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "TOTAL AUDIO STORAGE",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.6.sp,
+                        color = colors.muted
+                    )
+                    Text(
+                        text = formatCompactAudioSize(safeStats.combinedTotalBytes),
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = colors.accent
+                    )
+                }
+
+                // 4. Pin Voice Note Home Screen Shortcut
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .border(1.dp, colors.border)
+                        .clickable {
+                            val ok = VoiceNoteSystemSync.requestPinHomeScreenShortcut(context)
+                            statusToast = if (ok) {
+                                "Shortcut pin requested — place Voice Note on your home screen."
+                            } else {
+                                "Long-press Likkho app icon to access the Voice Note shortcut."
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Pin Voice Note Shortcut to Home Screen",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = colors.accent
+                    )
+                }
+            }
+        }
     }
 
     // ==================== App Update Dialog ====================

@@ -328,8 +328,15 @@ data class QuickNote(
     val isDone: Boolean = false,
     val content: String = "",
     val isChecklist: Boolean = false,
-    val isPinnedToNotification: Boolean = true
+    val isPinnedToNotification: Boolean = true,
+    val audioFileId: String? = null,
+    val audioFormat: String = "m4a",
+    val audioDurationMs: Long = 0L,
+    val audioSizeBytes: Long = 0L
 ) {
+    val isVoiceNote: Boolean
+        get() = !audioFileId.isNullOrBlank()
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("title", title)
@@ -340,6 +347,12 @@ data class QuickNote(
         put("updatedAt", updatedAt)
         put("isDone", isDone)
         put("isPinnedToNotification", isPinnedToNotification)
+        if (!audioFileId.isNullOrBlank()) {
+            put("audioFileId", audioFileId)
+            put("audioFormat", audioFormat.ifBlank { "m4a" })
+            put("audioDurationMs", audioDurationMs)
+            put("audioSizeBytes", audioSizeBytes)
+        }
     }
 
     companion object {
@@ -352,6 +365,8 @@ data class QuickNote(
                     }
                 }
             }
+            val parsedAudioId = obj.optString("audioFileId")
+                .takeIf { it.isNotBlank() && !obj.isNull("audioFileId") }
             return QuickNote(
                 id = obj.optString("id"),
                 title = obj.optString("title", ""),
@@ -361,7 +376,11 @@ data class QuickNote(
                 isDone = obj.optBoolean("isDone", false),
                 content = obj.optString("content", ""),
                 isChecklist = obj.optBoolean("isChecklist", false),
-                isPinnedToNotification = obj.optBoolean("isPinnedToNotification", true)
+                isPinnedToNotification = obj.optBoolean("isPinnedToNotification", true),
+                audioFileId = parsedAudioId,
+                audioFormat = obj.optString("audioFormat", "m4a").ifBlank { "m4a" },
+                audioDurationMs = obj.optLong("audioDurationMs", 0L),
+                audioSizeBytes = obj.optLong("audioSizeBytes", 0L)
             )
         }
     }

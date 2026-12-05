@@ -38,6 +38,7 @@ import java.io.PushbackInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Arrays
 import javax.crypto.AEADBadTagException
@@ -46,6 +47,7 @@ import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -477,6 +479,17 @@ class StreamCryptoEngine(
             if (bakUri != null) {
                 runCatching { DocumentsContract.deleteDocument(resolver, bakUri!!) }
             }
+            if (vaultMode == VaultMode.PRIMARY) {
+                val quickNotesToSync = bundle.quickNotes.ifEmpty { repository.loadQuickNotes(vaultMode) }
+                syncEncryptedQuickVoiceNotesToSaf(
+                    resolver = resolver,
+                    treeUri = treeUri,
+                    backupDirDocId = backupDirDocId,
+                    quickNotes = quickNotesToSync,
+                    passphrase = passphrase,
+                    vaultMode = vaultMode
+                )
+            }
             val trimmedPassphrase = passphrase.trim()
             val keyHintHash = if (trimmedPassphrase.isNotEmpty()) {
                 NativeVaultRepository.hashPassphrase(trimmedPassphrase, vaultMode)
@@ -641,6 +654,16 @@ class StreamCryptoEngine(
                 newPassphrase = cleanNew
             )
             verifySafBackupUnlocksWithKey(resolver, treeUri, vaultMode, cleanNew)
+        }
+
+        if (vaultMode == VaultMode.PRIMARY) {
+            rekeyQuickVoiceNotesInSaf(
+                resolver = resolver,
+                treeUri = treeUri,
+                vaultMode = vaultMode,
+                oldPassphrase = currentPassphrase,
+                newPassphrase = cleanNew
+            )
         }
 
         val keyHash = repository.setEncryptionKeyPassphrase(vaultMode, cleanNew)
@@ -1328,7 +1351,7 @@ class StreamCryptoEngine(
         require(treeUri != null) { "Backup folder is not selected." }
         val fileUri = resolveSafBackupFileUri(appContext.contentResolver, treeUri, vaultMode)
             ?: throw IncompleteBackupException("No backup found to restore.")
-        return restoreFromUri(
+        val bundle = restoreFromUri(
             uri = fileUri,
             passphrase = passphrase,
             vaultMode = vaultMode,
@@ -1337,6 +1360,16 @@ class StreamCryptoEngine(
             targetAudioDir = targetAudioDir,
             targetDocsDir = targetDocsDir
         )
+        if (vaultMode == VaultMode.PRIMARY && writeMediaToDisk) {
+            restoreQuickVoiceNotesFromSaf(
+                resolver = appContext.contentResolver,
+                treeUri = treeUri,
+                vaultMode = vaultMode,
+                quickNotes = bundle.quickNotes,
+                passphrase = passphrase
+            )
+        }
+        return bundle
     }
 
     fun restoreFromUri(
@@ -1982,6 +2015,519 @@ class StreamCryptoEngine(
         }
     }
 
+    private fun deriveFastVoiceKeyAndTag(vaultMode: VaultMode, passphrase: String): Pair<ByteArray, ByteArray> {
+        val clean = passphrase.trim()
+        val secretInput = if (clean.isNotEmpty()) {
+            "LKVN01_USER:${vaultMode.name}:$clean"
+        } else {
+            "LKVN01_APP:${vaultMode.name}:$APP_ENVELOPE_PEPPER"
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val keyBytes = digest.digest(secretInput.toByteArray(StandardCharsets.UTF_8))
+        digest.reset()
+        digest.update("LKVN01_TAG_V1".toByteArray(StandardCharsets.US_ASCII))
+        digest.update(keyBytes)
+        val keyTag = digest.digest().copyOf(16)
+        return keyBytes to keyTag
+    }
+
+    private fun voiceBackupBaseName(fileId: String): String {
+        val safe = repository.sanitizeFileId(fileId)
+        val knownExts = listOf("m4a", "mp3", "aac", "wav", "ogg", "3gp", VOICE_ENCRYPTED_EXT)
+        for (ext in knownExts) {
+            if (safe.endsWith(".$ext", ignoreCase = true) && safe.length > ext.length + 1) {
+                return safe.dropLast(ext.length + 1)
+            }
+        }
+        return safe
+    }
+
+    private fun readVoiceHeaderTagIfEncrypted(resolver: ContentResolver, uri: Uri): ByteArray? {
+        return runCatching {
+            resolver.openInputStream(uri)?.use { inp ->
+                val header = ByteArray(VOICE_HEADER_SIZE)
+                val readLen = readExactUpTo(inp, header)
+                if (readLen < VOICE_HEADER_SIZE) return@runCatching null
+                for (i in VOICE_MAGIC.indices) {
+                    if (header[i] != VOICE_MAGIC[i]) return@runCatching null
+                }
+                header.copyOfRange(22, VOICE_HEADER_SIZE)
+            }
+        }.getOrNull()
+    }
+
+    private fun writeEncryptedVoiceStreamToSaf(
+        localFile: File,
+        destOut: OutputStream,
+        keyBytes: ByteArray,
+        keyTag: ByteArray,
+        copyBuf: ByteArray,
+        cipherBuf: ByteArray
+    ) {
+        val iv = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+        }
+        BufferedInputStream(FileInputStream(localFile), IO_BUFFER_SIZE).use { bin ->
+            BufferedOutputStream(destOut, IO_BUFFER_SIZE).use { bout ->
+                bout.write(VOICE_MAGIC)
+                bout.write(iv)
+                bout.write(keyTag)
+                while (true) {
+                    val r = bin.read(copyBuf)
+                    if (r == -1) break
+                    val encLen = cipher.update(copyBuf, 0, r, cipherBuf, 0)
+                    if (encLen > 0) {
+                        bout.write(cipherBuf, 0, encLen)
+                    }
+                }
+                val finalBytes = cipher.doFinal()
+                if (finalBytes != null && finalBytes.isNotEmpty()) {
+                    bout.write(finalBytes)
+                }
+                bout.flush()
+            }
+        }
+    }
+
+    private fun syncEncryptedQuickVoiceNotesToSaf(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        backupDirDocId: String,
+        quickNotes: List<QuickNote>,
+        passphrase: String,
+        vaultMode: VaultMode
+    ) {
+        runCatching {
+            val voiceNotes = quickNotes.filter { it.isVoiceNote }
+            val existingVoiceDirId = findChildDocumentId(
+                resolver,
+                treeUri,
+                backupDirDocId,
+                NativeVaultRepository.VOICE_AUDIO_SAF_SUBFOLDER
+            )
+            if (voiceNotes.isEmpty() && existingVoiceDirId == null) return
+
+            val voiceDirDocId = existingVoiceDirId ?: getOrCreateChildDirectory(
+                resolver = resolver,
+                treeUri = treeUri,
+                parentDocId = backupDirDocId,
+                folderName = NativeVaultRepository.VOICE_AUDIO_SAF_SUBFOLDER
+            )
+            ensureNomediaInSafFolder(resolver, treeUri, voiceDirDocId)
+
+            val existingChildren = HashMap<String, Pair<String, Long>>()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, voiceDirDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_SIZE
+            )
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val size = if (!cursor.isNull(2)) cursor.getLong(2) else -1L
+                    existingChildren[name] = docId to size
+                }
+            }
+
+            val (keyBytes, keyTag) = deriveFastVoiceKeyAndTag(vaultMode, passphrase)
+            try {
+                val desiredFilenames = HashSet<String>()
+                val voiceDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, voiceDirDocId)
+                val copyBuf = ByteArray(IO_BUFFER_SIZE)
+                val cipherBuf = ByteArray(IO_BUFFER_SIZE)
+
+                for (note in voiceNotes) {
+                    val fileId = note.audioFileId ?: continue
+                    val localFile = repository.resolveQuickVoiceAudioFile(fileId, note.audioFormat) ?: continue
+                    if (!localFile.exists() || localFile.length() <= 0L) continue
+                    val targetName = "${voiceBackupBaseName(fileId)}.$VOICE_ENCRYPTED_EXT"
+                    desiredFilenames.add(targetName)
+
+                    val expectedEncryptedSize = VOICE_HEADER_SIZE.toLong() + localFile.length()
+                    val existingEntry = existingChildren[targetName]
+                    if (existingEntry != null && existingEntry.second == expectedEncryptedSize) {
+                        val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existingEntry.first)
+                        val existingTag = readVoiceHeaderTagIfEncrypted(resolver, existingUri)
+                        if (existingTag != null && Arrays.equals(existingTag, keyTag)) {
+                            continue
+                        }
+                    }
+
+                    if (existingEntry != null) {
+                        runCatching {
+                            DocumentsContract.deleteDocument(
+                                resolver,
+                                DocumentsContract.buildDocumentUriUsingTree(treeUri, existingEntry.first)
+                            )
+                        }
+                    }
+
+                    val destUri = DocumentsContract.createDocument(
+                        resolver,
+                        voiceDirUri,
+                        "application/octet-stream",
+                        targetName
+                    ) ?: continue
+                    val out = resolver.openOutputStream(destUri, "wt")
+                    if (out == null) {
+                        runCatching { DocumentsContract.deleteDocument(resolver, destUri) }
+                        continue
+                    }
+                    try {
+                        writeEncryptedVoiceStreamToSaf(
+                            localFile = localFile,
+                            destOut = out,
+                            keyBytes = keyBytes,
+                            keyTag = keyTag,
+                            copyBuf = copyBuf,
+                            cipherBuf = cipherBuf
+                        )
+                    } catch (_: Exception) {
+                        runCatching { DocumentsContract.deleteDocument(resolver, destUri) }
+                    }
+                }
+
+                // Prune deleted notes and any legacy plain .m4a files from .lk_store/voice_notes/
+                for ((name, info) in existingChildren) {
+                    if (name == ".nomedia" || name in desiredFilenames) continue
+                    runCatching {
+                        DocumentsContract.deleteDocument(
+                            resolver,
+                            DocumentsContract.buildDocumentUriUsingTree(treeUri, info.first)
+                        )
+                    }
+                }
+            } finally {
+                Arrays.fill(keyBytes, 0.toByte())
+            }
+        }
+    }
+
+    private fun rekeyQuickVoiceNotesInSaf(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        vaultMode: VaultMode,
+        oldPassphrase: String,
+        newPassphrase: String
+    ) {
+        runCatching {
+            val cfg = VaultConfig.forMode(vaultMode)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val backupDirDocId = findChildDocumentId(resolver, treeUri, rootDocId, cfg.safFolderName) ?: return
+            val voiceDirDocId = findChildDocumentId(
+                resolver,
+                treeUri,
+                backupDirDocId,
+                NativeVaultRepository.VOICE_AUDIO_SAF_SUBFOLDER
+            ) ?: return
+            val voiceDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, voiceDirDocId)
+
+            val existingFiles = ArrayList<Pair<String, String>>()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, voiceDirDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2).orEmpty()
+                    if (name == ".nomedia" ||
+                        name.endsWith(".tmp") ||
+                        name.endsWith(".bak") ||
+                        mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    ) {
+                        continue
+                    }
+                    existingFiles.add(docId to name)
+                }
+            }
+            if (existingFiles.isEmpty()) return
+
+            val (newKeyBytes, newKeyTag) = deriveFastVoiceKeyAndTag(vaultMode, newPassphrase)
+            val oldKeyPair = if (oldPassphrase.trim().isNotEmpty()) {
+                deriveFastVoiceKeyAndTag(vaultMode, oldPassphrase)
+            } else {
+                null
+            }
+            val appKeyPair = deriveFastVoiceKeyAndTag(vaultMode, "")
+
+            try {
+                val readBuf = ByteArray(IO_BUFFER_SIZE)
+                val decBuf = ByteArray(IO_BUFFER_SIZE)
+                val encBuf = ByteArray(IO_BUFFER_SIZE)
+
+                for ((docId, name) in existingFiles) {
+                    val srcUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val targetName = "${voiceBackupBaseName(name)}.$VOICE_ENCRYPTED_EXT"
+                    val tmpName = "$targetName.tmp"
+                    findChildDocumentId(resolver, treeUri, voiceDirDocId, tmpName)?.let { staleId ->
+                        runCatching {
+                            DocumentsContract.deleteDocument(
+                                resolver,
+                                DocumentsContract.buildDocumentUriUsingTree(treeUri, staleId)
+                            )
+                        }
+                    }
+
+                    val existingTag = readVoiceHeaderTagIfEncrypted(resolver, srcUri)
+                    if (existingTag != null && Arrays.equals(existingTag, newKeyTag)) {
+                        continue
+                    }
+
+                    val matchingLocal = repository.resolveQuickVoiceAudioFile(voiceBackupBaseName(name))
+                    if (matchingLocal != null && matchingLocal.exists() && matchingLocal.length() > 0L) {
+                        val tmpUri = DocumentsContract.createDocument(
+                            resolver,
+                            voiceDirUri,
+                            "application/octet-stream",
+                            tmpName
+                        ) ?: continue
+                        try {
+                            val out = resolver.openOutputStream(tmpUri, "wt")
+                                ?: throw IOException("Unable to open temp voice backup output.")
+                            writeEncryptedVoiceStreamToSaf(
+                                localFile = matchingLocal,
+                                destOut = out,
+                                keyBytes = newKeyBytes,
+                                keyTag = newKeyTag,
+                                copyBuf = readBuf,
+                                cipherBuf = encBuf
+                            )
+                            swapRekeyedTempIntoSaf(
+                                resolver = resolver,
+                                treeUri = treeUri,
+                                backupDirDocId = voiceDirDocId,
+                                sourceFileUri = srcUri,
+                                tmpUri = tmpUri,
+                                targetFilename = targetName
+                            )
+                        } catch (_: Exception) {
+                            runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
+                        }
+                        continue
+                    }
+
+                    // Fallback when local file isn't on disk: stream re-encrypt directly on SAF
+                    val tmpUri = DocumentsContract.createDocument(
+                        resolver,
+                        voiceDirUri,
+                        "application/octet-stream",
+                        tmpName
+                    ) ?: continue
+                    try {
+                        val rawIn = resolver.openInputStream(srcUri)
+                            ?: throw IOException("Unable to open source voice backup.")
+                        rawIn.use { stream ->
+                            val pushback = PushbackInputStream(BufferedInputStream(stream, IO_BUFFER_SIZE), VOICE_HEADER_SIZE + 8)
+                            val probe = ByteArray(VOICE_HEADER_SIZE)
+                            val probeLen = readExactUpTo(pushback, probe)
+                            val isHeaderPresent = probeLen == VOICE_HEADER_SIZE &&
+                                VOICE_MAGIC.indices.all { probe[it] == VOICE_MAGIC[it] }
+
+                            var decryptCipher: Cipher? = null
+                            if (isHeaderPresent) {
+                                val srcIv = probe.copyOfRange(6, 22)
+                                val srcTag = probe.copyOfRange(22, VOICE_HEADER_SIZE)
+                                val srcKeyBytes = when {
+                                    oldKeyPair != null && Arrays.equals(srcTag, oldKeyPair.second) -> oldKeyPair.first
+                                    Arrays.equals(srcTag, appKeyPair.second) -> appKeyPair.first
+                                    else -> throw InvalidEncryptionKeyException("Key mismatch for $name")
+                                }
+                                decryptCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                                    init(Cipher.DECRYPT_MODE, SecretKeySpec(srcKeyBytes, "AES"), IvParameterSpec(srcIv))
+                                }
+                            } else if (probeLen > 0) {
+                                pushback.unread(probe, 0, probeLen)
+                            }
+
+                            val newIv = ByteArray(16).also { secureRandom.nextBytes(it) }
+                            val encryptCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                                init(Cipher.ENCRYPT_MODE, SecretKeySpec(newKeyBytes, "AES"), IvParameterSpec(newIv))
+                            }
+                            val rawOut = resolver.openOutputStream(tmpUri, "wt")
+                                ?: throw IOException("Unable to open rekey temp output.")
+                            BufferedOutputStream(rawOut, IO_BUFFER_SIZE).use { bout ->
+                                bout.write(VOICE_MAGIC)
+                                bout.write(newIv)
+                                bout.write(newKeyTag)
+                                while (true) {
+                                    val r = pushback.read(readBuf)
+                                    if (r == -1) break
+                                    if (decryptCipher != null) {
+                                        val decLen = decryptCipher.update(readBuf, 0, r, decBuf, 0)
+                                        if (decLen > 0) {
+                                            val encLen = encryptCipher.update(decBuf, 0, decLen, encBuf, 0)
+                                            if (encLen > 0) bout.write(encBuf, 0, encLen)
+                                        }
+                                    } else {
+                                        val encLen = encryptCipher.update(readBuf, 0, r, encBuf, 0)
+                                        if (encLen > 0) bout.write(encBuf, 0, encLen)
+                                    }
+                                }
+                                decryptCipher?.doFinal()?.let { decTail ->
+                                    if (decTail.isNotEmpty()) {
+                                        val encTail = encryptCipher.update(decTail)
+                                        if (encTail != null && encTail.isNotEmpty()) bout.write(encTail)
+                                    }
+                                }
+                                encryptCipher.doFinal()?.let { tail ->
+                                    if (tail.isNotEmpty()) bout.write(tail)
+                                }
+                                bout.flush()
+                            }
+                        }
+                        swapRekeyedTempIntoSaf(
+                            resolver = resolver,
+                            treeUri = treeUri,
+                            backupDirDocId = voiceDirDocId,
+                            sourceFileUri = srcUri,
+                            tmpUri = tmpUri,
+                            targetFilename = targetName
+                        )
+                    } catch (_: Exception) {
+                        runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
+                    }
+                }
+            } finally {
+                Arrays.fill(newKeyBytes, 0.toByte())
+                oldKeyPair?.let { Arrays.fill(it.first, 0.toByte()) }
+                Arrays.fill(appKeyPair.first, 0.toByte())
+            }
+        }
+    }
+
+    private fun restoreQuickVoiceNotesFromSaf(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        vaultMode: VaultMode,
+        quickNotes: List<QuickNote>,
+        passphrase: String
+    ) {
+        runCatching {
+            val voiceNotes = quickNotes.filter { it.isVoiceNote }
+            if (voiceNotes.isEmpty()) return
+
+            val cfg = VaultConfig.forMode(vaultMode)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val backupDirDocId = findChildDocumentId(resolver, treeUri, rootDocId, cfg.safFolderName)
+                ?: findChildDocumentId(resolver, treeUri, rootDocId, cfg.legacySafFolderName)
+                ?: return
+            val voiceDirDocId = findChildDocumentId(
+                resolver,
+                treeUri,
+                backupDirDocId,
+                NativeVaultRepository.VOICE_AUDIO_SAF_SUBFOLDER
+            )
+            val searchDirs = listOfNotNull(voiceDirDocId, backupDirDocId)
+
+            val userKeyPair = if (passphrase.trim().isNotEmpty()) {
+                deriveFastVoiceKeyAndTag(vaultMode, passphrase)
+            } else {
+                null
+            }
+            val appKeyPair = deriveFastVoiceKeyAndTag(vaultMode, "")
+
+            try {
+                val copyBuf = ByteArray(IO_BUFFER_SIZE)
+                val decBuf = ByteArray(IO_BUFFER_SIZE)
+
+                for (note in voiceNotes) {
+                    val fileId = note.audioFileId ?: continue
+                    val existingLocal = repository.resolveQuickVoiceAudioFile(fileId, note.audioFormat)
+                    if (existingLocal != null && existingLocal.exists() && existingLocal.length() > 0L) {
+                        continue
+                    }
+
+                    val safeId = repository.sanitizeFileId(fileId)
+                    val baseId = voiceBackupBaseName(fileId)
+                    val cleanFmt = note.audioFormat.lowercase().trim().removePrefix(".").ifBlank { "m4a" }
+                    val candidateNames = listOf(
+                        "$baseId.$VOICE_ENCRYPTED_EXT",
+                        safeId,
+                        if (safeId.endsWith(".$cleanFmt", ignoreCase = true)) safeId else "$safeId.$cleanFmt",
+                        "$safeId.m4a"
+                    ).distinct()
+
+                    var matchedUri: Uri? = null
+                    for (dirId in searchDirs) {
+                        for (candidate in candidateNames) {
+                            val docId = findChildDocumentId(resolver, treeUri, dirId, candidate)
+                            if (docId != null) {
+                                matchedUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                break
+                            }
+                        }
+                        if (matchedUri != null) break
+                    }
+
+                    val srcUri = matchedUri ?: continue
+                    val localDest = repository.createQuickVoiceAudioFile(fileId, cleanFmt)
+                    val inp = resolver.openInputStream(srcUri) ?: continue
+                    try {
+                        inp.use { stream ->
+                            val pushback = PushbackInputStream(BufferedInputStream(stream, IO_BUFFER_SIZE), VOICE_HEADER_SIZE + 8)
+                            val probe = ByteArray(VOICE_HEADER_SIZE)
+                            val probeLen = readExactUpTo(pushback, probe)
+                            val isEncryptedHeader = probeLen == VOICE_HEADER_SIZE &&
+                                VOICE_MAGIC.indices.all { probe[it] == VOICE_MAGIC[it] }
+
+                            if (isEncryptedHeader) {
+                                val iv = probe.copyOfRange(6, 22)
+                                val fileTag = probe.copyOfRange(22, VOICE_HEADER_SIZE)
+                                val keyBytes = when {
+                                    userKeyPair != null && Arrays.equals(fileTag, userKeyPair.second) -> userKeyPair.first
+                                    Arrays.equals(fileTag, appKeyPair.second) -> appKeyPair.first
+                                    else -> throw InvalidEncryptionKeyException("Unable to unlock voice note backup.")
+                                }
+                                val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                                    init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+                                }
+                                BufferedOutputStream(FileOutputStream(localDest), IO_BUFFER_SIZE).use { fos ->
+                                    while (true) {
+                                        val r = pushback.read(copyBuf)
+                                        if (r == -1) break
+                                        val decLen = cipher.update(copyBuf, 0, r, decBuf, 0)
+                                        if (decLen > 0) {
+                                            fos.write(decBuf, 0, decLen)
+                                        }
+                                    }
+                                    val finalBytes = cipher.doFinal()
+                                    if (finalBytes != null && finalBytes.isNotEmpty()) {
+                                        fos.write(finalBytes)
+                                    }
+                                    fos.flush()
+                                }
+                            } else {
+                                if (probeLen > 0) {
+                                    pushback.unread(probe, 0, probeLen)
+                                }
+                                BufferedOutputStream(FileOutputStream(localDest), IO_BUFFER_SIZE).use { fos ->
+                                    while (true) {
+                                        val r = pushback.read(copyBuf)
+                                        if (r == -1) break
+                                        fos.write(copyBuf, 0, r)
+                                    }
+                                    fos.flush()
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        runCatching { localDest.delete() }
+                    }
+                }
+            } finally {
+                userKeyPair?.let { Arrays.fill(it.first, 0.toByte()) }
+                Arrays.fill(appKeyPair.first, 0.toByte())
+            }
+        }
+    }
+
     private fun queryUriSize(resolver: ContentResolver, uri: Uri): Long {
         runCatching {
             resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
@@ -2009,6 +2555,10 @@ class StreamCryptoEngine(
         private const val IO_BUFFER_SIZE: Int = 65_536
         private const val MAX_HEADER_STR_BYTES: Int = 4096
         private const val MAX_FRAME_CIPHER_BYTES: Int = 32 * 1024 * 1024
+
+        private const val VOICE_ENCRYPTED_EXT: String = "lkvn"
+        private const val VOICE_HEADER_SIZE: Int = 38 // 6 magic + 16 IV + 16 keyTag
+        private val VOICE_MAGIC = "LKVN01".toByteArray(StandardCharsets.US_ASCII)
 
         private const val HEADER_V3_SIZE: Int = 256
         private const val FLAG_APP_SLOT_ACTIVE: Int = 0x01
