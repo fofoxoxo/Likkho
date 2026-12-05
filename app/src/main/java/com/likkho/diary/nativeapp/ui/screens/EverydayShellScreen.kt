@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -367,7 +368,19 @@ fun EverydayShellScreen(
                 val todayMidnightMs = localDayKeyAndMidnight(nowMs).second
                 shiftLocalDays(todayMidnightMs, -1)
             }
-            QuickNotesWrappedDayDialog(
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+            )
+            QuickNotesWrappedDayPage(
                 dayKey = dayKey,
                 allNotes = quickNotes,
                 searchQuery = searchQuery,
@@ -460,6 +473,18 @@ fun EverydayShellScreen(
         }
 
         if (showTodosSheet) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+            )
             EverydayTodosSheet(
                 todos = todos,
                 isSearchOpen = isTodosSearchOpen,

@@ -16,13 +16,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Book
@@ -50,6 +53,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -389,7 +393,6 @@ fun NotesTabScreen(
                                 bucket = bucket,
                                 yesterdayKey = yesterdayKey,
                                 datePattern = datePattern,
-                                timePattern = timePattern,
                                 isFiltered = queryLower.isNotEmpty(),
                                 onClick = { triggerOpenWrappedDay(bucket.dayKey) }
                             )
@@ -436,7 +439,19 @@ fun NotesTabScreen(
     }
 
     selectedWrappedDayKey?.let { dayKey ->
-        QuickNotesWrappedDayDialog(
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+        )
+        QuickNotesWrappedDayPage(
             dayKey = dayKey,
             allNotes = notes,
             searchQuery = searchQuery,
@@ -566,7 +581,6 @@ private fun WrappedDayLogCard(
     bucket: QuickNoteDayBucket,
     yesterdayKey: String,
     datePattern: String,
-    timePattern: String,
     isFiltered: Boolean,
     onClick: () -> Unit
 ) {
@@ -582,167 +596,80 @@ private fun WrappedDayLogCard(
         }
     }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.bg)
             .border(LikkhoHairlineBorder, colors.border, RectangleShape)
             .clickable(onClick = onClick)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(colors.accent.copy(alpha = 0.08f))
+                    .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.45f), RectangleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .background(colors.accent.copy(alpha = 0.08f))
-                        .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.45f), RectangleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Book,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                Text(
-                    text = dayTitle,
-                    style = TextStyle(
-                        fontFamily = LikkhoTheme.dateTimeFont,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = colors.text,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .background(colors.accent.copy(alpha = 0.09f))
-                        .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.38f), RectangleShape)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = entryCountLabel,
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 10.sp,
-                        color = colors.accent
-                    )
-                }
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                    contentDescription = "Open day log",
-                    tint = colors.muted,
-                    modifier = Modifier.size(17.dp)
+                    imageVector = Icons.Outlined.Book,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(14.dp)
                 )
             }
+            Text(
+                text = dayTitle,
+                style = TextStyle(
+                    fontFamily = LikkhoTheme.dateTimeFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = colors.text,
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val previewNotes = bucket.notes.take(3)
-            previewNotes.forEachIndexed { idx, note ->
-                val stampMs = quickNoteOriginTimestampMs(note)
-                val timeLabel = remember(note.id, stampMs, timePattern) {
-                    runCatching {
-                        SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(stampMs))
-                    }.getOrElse {
-                        SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date(stampMs))
-                    }
-                }
-                val snippet = remember(note.id, note.title, note.content, note.items) {
-                    val heading = note.title.trim()
-                        .takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
-                    val body = note.content
-                        .ifBlank { note.items.joinToString(" · ") { it.text } }
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-                    when {
-                        !heading.isNullOrBlank() && body.isNotBlank() -> "$heading — $body"
-                        !heading.isNullOrBlank() -> heading
-                        body.isNotBlank() -> body
-                        else -> "Empty note"
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = timeLabel,
-                        style = TextStyle(
-                            fontFamily = LikkhoTheme.dateTimeFont,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 10.sp,
-                            color = colors.muted,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        maxLines = 1
-                    )
-                    Text(
-                        text = snippet,
-                        fontFamily = LikkhoFontFamilies.Sans,
-                        fontSize = 12.sp,
-                        color = colors.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (idx < previewNotes.lastIndex || bucket.notes.size > 3) {
-                    HorizontalDivider(
-                        thickness = LikkhoHairlineBorder,
-                        color = colors.hairline.copy(alpha = 0.65f)
-                    )
-                }
-            }
-
-            if (bucket.notes.size > 3) {
-                val extra = bucket.notes.size - 3
+            Box(
+                modifier = Modifier
+                    .background(colors.accent.copy(alpha = 0.09f))
+                    .border(LikkhoHairlineBorder, colors.accent.copy(alpha = 0.38f), RectangleShape)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = "+ $extra more ${if (extra == 1) "entry" else "entries"} · Tap to view",
+                    text = entryCountLabel,
                     fontFamily = LikkhoFontFamilies.Mono,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 10.sp,
                     color = colors.accent
                 )
             }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = "Open day log",
+                tint = colors.muted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
 
 @Composable
-internal fun QuickNotesWrappedDayDialog(
+internal fun QuickNotesWrappedDayPage(
     dayKey: String,
     allNotes: List<QuickNote>,
     searchQuery: String,
@@ -789,133 +716,206 @@ internal fun QuickNotesWrappedDayDialog(
         formatWrappedDayTitle(dayKey, dayStartMs, yesterdayKey, datePattern)
     }
 
-    LikkhoHairlineDialog(
-        onDismissRequest = onDismiss,
-        title = dayTitle,
-        subtitle = "${allDayNotes.size} ${if (allDayNotes.size == 1) "ENTRY" else "ENTRIES"} WRAPPED",
-        subtitleFontFamily = LikkhoFontFamilies.Mono,
-        leadingIcon = Icons.Outlined.Book,
-        maxWidth = 480.dp,
-        maxHeight = 660.dp,
-        bodyPadding = 14.dp,
-        footer = {
-            if (queryLower.isNotEmpty() && !showAllEntriesDespiteSearch && displayedNotes.size < allDayNotes.size) {
-                LikkhoDialogOutlineButton(
-                    text = "Show All (${allDayNotes.size})",
-                    onClick = { showAllEntriesDespiteSearch = true }
-                )
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            LikkhoDialogOutlineButton(
-                text = "Close",
-                onClick = onDismiss
-            )
-        }
-    ) {
-        displayedNotes.forEach { note ->
-            val stampMs = quickNoteOriginTimestampMs(note)
-            val timeLabel = remember(note.id, stampMs, timePattern) {
-                runCatching {
-                    SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(stampMs))
-                }.getOrElse {
-                    SimpleDateFormat("hh:mm:ss a", Locale.ENGLISH).format(Date(stampMs))
-                }
-            }
-            val customHeading = remember(note.id, note.title) {
-                note.title.trim().takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
-            }
-            val bodyText = remember(note.id, note.content, note.items) {
-                note.content
-                    .ifBlank { note.items.joinToString("\n") { it.text } }
-                    .ifBlank { "Empty note" }
-            }
+    BackHandler(enabled = true) {
+        onDismiss()
+    }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                    .clickable { onReadNote(note) }
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .background(colors.surface)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(colors.bg)
+                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
                 ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.text,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = timeLabel,
-                        style = TextStyle(
-                            fontFamily = LikkhoTheme.dateTimeFont,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp,
-                            color = colors.accent,
-                            fontFeatureSettings = "tnum"
-                        ),
+                        text = dayTitle,
+                        fontFamily = LikkhoFontFamilies.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = colors.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .background(colors.surface)
-                                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-                                .clickable { onEditNote(note) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = "Edit note",
-                                tint = colors.accent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .background(colors.surface)
-                                .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-                                .clickable { onDeleteNote(note) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = "Delete note",
-                                tint = colors.crimson,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (!customHeading.isNullOrBlank()) {
                     Text(
-                        text = customHeading,
-                        fontFamily = LikkhoFontFamilies.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = colors.text
+                        text = "${allDayNotes.size} ${if (allDayNotes.size == 1) "ENTRY" else "ENTRIES"} WRAPPED",
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontSize = 10.sp,
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
 
-                Text(
-                    text = bodyText,
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = colors.text,
+            if (queryLower.isNotEmpty() && !showAllEntriesDespiteSearch && displayedNotes.size < allDayNotes.size) {
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .background(colors.bg)
+                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                        .clickable { showAllEntriesDespiteSearch = true }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Show All (${allDayNotes.size})",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = colors.accent
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                items = displayedNotes,
+                key = { it.id }
+            ) { note ->
+                val stampMs = quickNoteOriginTimestampMs(note)
+                val timeLabel = remember(note.id, stampMs, timePattern) {
+                    runCatching {
+                        SimpleDateFormat(timePattern, Locale.ENGLISH).format(Date(stampMs))
+                    }.getOrElse {
+                        SimpleDateFormat("hh:mm:ss a", Locale.ENGLISH).format(Date(stampMs))
+                    }
+                }
+                val customHeading = remember(note.id, note.title) {
+                    note.title.trim().takeIf { it.isNotEmpty() && !it.startsWith("Quick Note ·") }
+                }
+                val bodyText = remember(note.id, note.content, note.items) {
+                    note.content
+                        .ifBlank { note.items.joinToString("\n") { it.text } }
+                        .ifBlank { "Empty note" }
+                }
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.surface)
-                        .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
-                        .padding(10.dp)
-                )
+                        .background(colors.bg)
+                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                        .clickable { onReadNote(note) }
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = timeLabel,
+                            style = TextStyle(
+                                fontFamily = LikkhoTheme.dateTimeFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                color = colors.accent,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .background(colors.surface)
+                                    .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                                    .clickable { onEditNote(note) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Edit note",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .background(colors.surface)
+                                    .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                                    .clickable { onDeleteNote(note) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete note",
+                                    tint = colors.crimson,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+
+                    if (!customHeading.isNullOrBlank()) {
+                        Text(
+                            text = customHeading,
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = colors.text
+                        )
+                    }
+
+                    Text(
+                        text = bodyText,
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = colors.text,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface)
+                            .border(LikkhoHairlineBorder, colors.hairline, RectangleShape)
+                            .padding(10.dp)
+                    )
+                }
             }
         }
     }
