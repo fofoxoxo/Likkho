@@ -185,7 +185,7 @@ const HIGHLIGHT_COLORS = [
 ];
 
 const BUILTIN_FONTS = [
-  { id: 'builtin_serif', name: 'Cormorant', family: 'Cormorant Garamond, serif' },
+  { id: 'builtin_serif', name: 'Nova Square', family: 'Nova Square, serif' },
   { id: 'builtin_sans', name: 'Jakarta Sans', family: 'Plus Jakarta Sans, sans-serif' },
   { id: 'builtin_mono', name: 'Monospace', family: 'IBM Plex Mono, monospace' },
 ];

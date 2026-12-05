@@ -115,6 +115,7 @@ import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.model.DocumentCategory
+import com.likkho.diary.nativeapp.model.DocumentVariable
 import com.likkho.diary.nativeapp.model.PersonalDocument
 import com.likkho.diary.nativeapp.model.VaultMode
 import com.likkho.diary.nativeapp.ui.components.LikkhoDialogOutlineButton
@@ -214,11 +215,13 @@ fun DocumentsTabScreen(
         }
     }
 
-    fun copyIdNumber(doc: PersonalDocument) {
-        if (doc.idNumber.isBlank()) return
-        clipboard.setText(AnnotatedString(doc.idNumber.trim()))
+    fun copyVariable(doc: PersonalDocument, variable: DocumentVariable) {
+        val copyText = variable.value.ifBlank { variable.name }.trim()
+        if (copyText.isEmpty()) return
+        clipboard.setText(AnnotatedString(copyText))
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        feedbackBanner = "Copied ID number for \"${doc.title.ifBlank { "Document" }}\"."
+        val label = variable.name.ifBlank { "value" }
+        feedbackBanner = "Copied $label for \"${doc.title.ifBlank { "Document" }}\"."
     }
 
     fun togglePin(doc: PersonalDocument) {
@@ -242,9 +245,16 @@ fun DocumentsTabScreen(
         if (fId.isNullOrBlank()) {
             val summary = buildString {
                 append(doc.title.ifBlank { "Personal Document" })
-                if (doc.idNumber.isNotBlank()) append("\nID: ${doc.idNumber}")
+                doc.resolvedVariables().forEach { variable ->
+                    val label = variable.name.ifBlank { "Variable" }
+                    if (variable.value.isNotBlank()) {
+                        append("\n$label: ${variable.value}")
+                    } else if (variable.name.isNotBlank()) {
+                        append("\n$label")
+                    }
+                }
                 if (doc.issuedDate.isNotBlank()) append("\nIssued: ${doc.issuedDate}")
-                if (doc.expiryDate.isNotBlank()) append("\nExpiry: ${doc.expiryDate}")
+                append("\nExpiry: ${doc.expiryDate.ifBlank { "Never" }}")
                 if (doc.notes.isNotBlank()) append("\n\n${doc.notes}")
             }
             val textIntent = Intent(Intent.ACTION_SEND).apply {
@@ -380,10 +390,13 @@ fun DocumentsTabScreen(
 
                 doc.title.lowercase(Locale.getDefault()).contains(q) ||
                     doc.category.displayLabel.lowercase(Locale.getDefault()).contains(q) ||
-                    doc.idNumber.lowercase(Locale.getDefault()).contains(q) ||
+                    doc.resolvedVariables().any {
+                        it.name.lowercase(Locale.getDefault()).contains(q) ||
+                            it.value.lowercase(Locale.getDefault()).contains(q)
+                    } ||
                     doc.fileName.lowercase(Locale.getDefault()).contains(q) ||
                     doc.issuedDate.lowercase(Locale.getDefault()).contains(q) ||
-                    doc.expiryDate.lowercase(Locale.getDefault()).contains(q) ||
+                    doc.expiryDate.ifBlank { "Never" }.lowercase(Locale.getDefault()).contains(q) ||
                     doc.notes.lowercase(Locale.getDefault()).contains(q)
             }
             .sortedWith(
@@ -398,44 +411,53 @@ fun DocumentsTabScreen(
             .background(colors.bg)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Category Filter Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DocumentFilterChip(
-                    label = "All",
-                    count = documents.size,
-                    selected = activeFilter == DocumentFilter.All,
-                    onClick = { activeFilter = DocumentFilter.All }
-                )
-                if (pinnedCount > 0 || activeFilter == DocumentFilter.Pinned) {
-                    DocumentFilterChip(
-                        label = "Pinned",
-                        count = pinnedCount,
-                        selected = activeFilter == DocumentFilter.Pinned,
-                        onClick = { activeFilter = DocumentFilter.Pinned }
-                    )
-                }
-                DocumentCategory.entries.forEach { cat ->
-                    val count = categoryCounts[cat] ?: 0
-                    val isSelected = activeFilter == DocumentFilter.Category(cat)
-                    if (count > 0 || isSelected) {
+            val showPinnedChip = pinnedCount > 0 || activeFilter == DocumentFilter.Pinned
+            val visibleCategories = DocumentCategory.entries.filter { cat ->
+                (categoryCounts[cat] ?: 0) > 0 || activeFilter == DocumentFilter.Category(cat)
+            }
+            if (showPinnedChip || visibleCategories.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showPinnedChip) {
+                        DocumentFilterChip(
+                            label = "Pinned",
+                            count = pinnedCount,
+                            selected = activeFilter == DocumentFilter.Pinned,
+                            onClick = {
+                                activeFilter = if (activeFilter == DocumentFilter.Pinned) {
+                                    DocumentFilter.All
+                                } else {
+                                    DocumentFilter.Pinned
+                                }
+                            }
+                        )
+                    }
+                    visibleCategories.forEach { cat ->
+                        val count = categoryCounts[cat] ?: 0
+                        val isSelected = activeFilter == DocumentFilter.Category(cat)
                         DocumentFilterChip(
                             label = cat.displayLabel,
                             count = count,
                             selected = isSelected,
-                            onClick = { activeFilter = DocumentFilter.Category(cat) }
+                            onClick = {
+                                activeFilter = if (isSelected) {
+                                    DocumentFilter.All
+                                } else {
+                                    DocumentFilter.Category(cat)
+                                }
+                            }
                         )
                     }
                 }
+                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
             }
-            HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
 
             if (filteredDocs.isEmpty()) {
                 Box(
@@ -485,7 +507,7 @@ fun DocumentsTabScreen(
                             text = if (searchQuery.isNotBlank()) {
                                 "No documents matched \"$searchQuery\"."
                             } else {
-                                "Store Aadhaar, PAN, Passport, Insurance, Travel, or Medical PDFs & photos privately offline with quick ID copy and built-in viewer."
+                                "Tap + Document below to store Aadhaar, PAN, Passport, Insurance, Travel, or Medical PDFs & photos privately offline with custom variables."
                             },
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontSize = 12.sp,
@@ -493,14 +515,6 @@ fun DocumentsTabScreen(
                             color = colors.muted,
                             textAlign = TextAlign.Center
                         )
-                        if (searchQuery.isBlank()) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            LikkhoDialogPrimaryButton(
-                                text = "Add Document",
-                                leadingIcon = Icons.Outlined.Add,
-                                onClick = { isCreatingDoc = true }
-                            )
-                        }
                     }
                 }
             } else {
@@ -526,7 +540,7 @@ fun DocumentsTabScreen(
                                     editingDoc = doc
                                 }
                             },
-                            onCopyId = { copyIdNumber(doc) },
+                            onCopyVariable = { variable -> copyVariable(doc, variable) },
                             onShare = { shareDocument(doc) },
                             onTogglePin = { togglePin(doc) },
                             onEdit = { editingDoc = doc },
@@ -657,7 +671,7 @@ fun DocumentsTabScreen(
             FullScreenDocumentViewer(
                 doc = activeDoc,
                 repository = repository,
-                onCopyId = { copyIdNumber(activeDoc) },
+                onCopyVariable = { variable -> copyVariable(activeDoc, variable) },
                 onShare = { shareDocument(activeDoc) },
                 onOpenExternal = { openWithExternalApp(activeDoc) },
                 onDismiss = { viewingDoc = null }
@@ -711,7 +725,7 @@ private fun DocumentFilterChip(
 private fun PersonalDocumentCard(
     doc: PersonalDocument,
     onOpenViewer: () -> Unit,
-    onCopyId: () -> Unit,
+    onCopyVariable: (DocumentVariable) -> Unit,
     onShare: () -> Unit,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
@@ -720,6 +734,9 @@ private fun PersonalDocumentCard(
     val colors = LikkhoTheme.colors
     val kind = remember(doc.mimeType, doc.fileName, doc.fileId) {
         resolveDocFileKind(doc)
+    }
+    val resolvedVars = remember(doc.variables, doc.idNumber) {
+        doc.resolvedVariables()
     }
 
     Row(
@@ -867,87 +884,91 @@ private fun PersonalDocumentCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            // Quick-copy ID Number Box
-            if (doc.idNumber.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.bg)
-                        .border(LikkhoHairlineBorder, colors.border, RectangleShape)
-                        .clickable { onCopyId() }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Badge,
-                            contentDescription = null,
-                            tint = colors.muted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = doc.idNumber,
-                            style = TextStyle(
-                                fontFamily = LikkhoFontFamilies.Mono,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                color = colors.text,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "Copy ID",
-                            tint = colors.accent,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "Copy ID",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp,
-                            color = colors.accent
-                        )
+            // Custom Variables (1-tap copy)
+            if (resolvedVars.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    resolvedVars.forEach { variable ->
+                        val hasCopyable = variable.value.isNotBlank() || variable.name.isNotBlank()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.bg)
+                                .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                                .clickable(enabled = hasCopyable) { onCopyVariable(variable) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Badge,
+                                    contentDescription = null,
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                if (variable.name.isNotBlank()) {
+                                    Text(
+                                        text = variable.name,
+                                        fontFamily = LikkhoFontFamilies.Mono,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        color = colors.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (variable.value.isNotBlank()) {
+                                    Text(
+                                        text = variable.value,
+                                        style = TextStyle(
+                                            fontFamily = LikkhoFontFamilies.Mono,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                            color = colors.text,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (hasCopyable) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = "Copy ${variable.name.ifBlank { "value" }}",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // Dates / Notes
-            if (doc.issuedDate.isNotBlank() || doc.expiryDate.isNotBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (doc.issuedDate.isNotBlank()) {
-                        Text(
-                            text = "Issued: ${doc.issuedDate}",
-                            fontFamily = LikkhoTheme.dateTimeFont,
-                            fontSize = 10.sp,
-                            color = colors.muted
-                        )
-                    }
-                    if (doc.expiryDate.isNotBlank()) {
-                        Text(
-                            text = "Expiry: ${doc.expiryDate}",
-                            fontFamily = LikkhoTheme.dateTimeFont,
-                            fontSize = 10.sp,
-                            color = colors.muted
-                        )
-                    }
+            // Dates
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (doc.issuedDate.isNotBlank()) {
+                    Text(
+                        text = "Issued: ${doc.issuedDate}",
+                        fontFamily = LikkhoTheme.dateTimeFont,
+                        fontSize = 10.sp,
+                        color = colors.muted
+                    )
                 }
+                Text(
+                    text = "Expiry: ${doc.expiryDate.ifBlank { "Never" }}",
+                    fontFamily = LikkhoTheme.dateTimeFont,
+                    fontSize = 10.sp,
+                    color = colors.muted
+                )
             }
 
             if (doc.notes.isNotBlank()) {
@@ -1066,7 +1087,9 @@ private fun DocumentEditorDialog(
     var category by remember(initialDoc) {
         mutableStateOf(initialDoc?.category ?: DocumentCategory.ID_CARD)
     }
-    var idNumber by remember(initialDoc) { mutableStateOf(initialDoc?.idNumber.orEmpty()) }
+    var variables by remember(initialDoc) {
+        mutableStateOf(initialDoc?.resolvedVariables().orEmpty())
+    }
     var issuedDate by remember(initialDoc) { mutableStateOf(initialDoc?.issuedDate.orEmpty()) }
     var expiryDate by remember(initialDoc) { mutableStateOf(initialDoc?.expiryDate.orEmpty()) }
     var notes by remember(initialDoc) { mutableStateOf(initialDoc?.notes.orEmpty()) }
@@ -1143,11 +1166,15 @@ private fun DocumentEditorDialog(
                     val resolvedTitle = title.trim().ifBlank {
                         attachedFileName.substringBeforeLast('.').ifBlank { "Untitled Document" }
                     }
+                    val cleanVariables = variables
+                        .map { it.copy(name = it.name.trim(), value = it.value.trim()) }
+                        .filter { it.name.isNotEmpty() || it.value.isNotEmpty() }
                     val doc = PersonalDocument(
                         id = initialDoc?.id ?: "doc_${now}_${UUID.randomUUID().toString().take(4)}",
                         title = resolvedTitle,
                         category = category,
-                        idNumber = idNumber.trim(),
+                        idNumber = "",
+                        variables = cleanVariables,
                         fileId = attachedFileId,
                         fileName = attachedFileName,
                         mimeType = attachedMimeType,
@@ -1352,14 +1379,112 @@ private fun DocumentEditorDialog(
             }
         }
 
-        // ID / Reference Number
-        DocTextField(
-            label = "ID / REFERENCE NUMBER (1-TAP COPY)",
-            value = idNumber,
-            onValueChange = { idNumber = it },
-            placeholder = "e.g., ABCDE1234F or Policy No.",
-            monospace = true
-        )
+        // Dynamic Variables (Name + Value pairs)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "VARIABLES (OPTIONAL)",
+                    fontFamily = LikkhoFontFamilies.Mono,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.muted
+                )
+                Row(
+                    modifier = Modifier
+                        .background(colors.surface)
+                        .border(LikkhoHairlineBorder, colors.accent, RectangleShape)
+                        .clickable {
+                            variables = variables + DocumentVariable(
+                                id = "var_${System.nanoTime()}_${variables.size}",
+                                name = "",
+                                value = ""
+                            )
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Add Variable",
+                        tint = colors.accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Add Variable",
+                        fontFamily = LikkhoFontFamilies.Sans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = colors.accent
+                    )
+                }
+            }
+
+            if (variables.isEmpty()) {
+                Text(
+                    text = "No variables added. Tap + Add Variable for custom fields & values.",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 11.sp,
+                    color = colors.muted
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    variables.forEachIndexed { idx, variable ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DocInlineVariableInput(
+                                value = variable.name,
+                                onValueChange = { nextName ->
+                                    variables = variables.toMutableList().also { list ->
+                                        list[idx] = variable.copy(name = nextName)
+                                    }
+                                },
+                                placeholder = "Name",
+                                monospace = false,
+                                modifier = Modifier.weight(0.42f)
+                            )
+                            DocInlineVariableInput(
+                                value = variable.value,
+                                onValueChange = { nextVal ->
+                                    variables = variables.toMutableList().also { list ->
+                                        list[idx] = variable.copy(value = nextVal)
+                                    }
+                                },
+                                placeholder = "Value",
+                                monospace = true,
+                                modifier = Modifier.weight(0.58f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(colors.surface)
+                                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                                    .clickable {
+                                        variables = variables.toMutableList().also { list ->
+                                            list.removeAt(idx)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Remove Variable",
+                                    tint = colors.crimson,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Issued & Expiry Dates
         Row(
@@ -1379,7 +1504,7 @@ private fun DocumentEditorDialog(
                     label = "EXPIRY DATE",
                     value = expiryDate,
                     onValueChange = { expiryDate = it },
-                    placeholder = "e.g., 13 Aug 2031"
+                    placeholder = "Leave blank for Never"
                 )
             }
         }
@@ -1498,17 +1623,63 @@ private fun DocTextField(
     }
 }
 
+@Composable
+private fun DocInlineVariableInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    monospace: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = LikkhoTheme.colors
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .background(colors.surface)
+            .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                fontFamily = if (monospace) LikkhoFontFamilies.Mono else LikkhoFontFamilies.Sans,
+                fontSize = 11.sp,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                fontFamily = if (monospace) LikkhoFontFamilies.Mono else LikkhoFontFamilies.Sans,
+                fontSize = 12.sp,
+                color = colors.text
+            ),
+            cursorBrush = SolidColor(colors.accent),
+            keyboardOptions = KeyboardOptions(
+                capitalization = if (monospace) KeyboardCapitalization.None else KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
 /**
  * Full-screen Built-in Document Viewer:
  * - Pinch-to-zoom & pan Image Viewer (EXIF orientation aware)
  * - Multi-page native `android.graphics.pdf.PdfRenderer` reader with smooth scroll & zoom
- * - 1-tap Copy ID Number & Share actions
+ * - 1-tap Copy Variables & Share actions
  */
 @Composable
 private fun FullScreenDocumentViewer(
     doc: PersonalDocument,
     repository: NativeVaultRepository,
-    onCopyId: () -> Unit,
+    onCopyVariable: (DocumentVariable) -> Unit,
     onShare: () -> Unit,
     onOpenExternal: () -> Unit,
     onDismiss: () -> Unit
@@ -1516,6 +1687,12 @@ private fun FullScreenDocumentViewer(
     val colors = LikkhoTheme.colors
     val kind = remember(doc.id, doc.fileId, doc.mimeType, doc.fileName) {
         resolveDocFileKind(doc)
+    }
+    val resolvedVars = remember(doc.id, doc.variables, doc.idNumber) {
+        doc.resolvedVariables()
+    }
+    val firstCopyableVar = remember(resolvedVars) {
+        resolvedVars.firstOrNull { it.value.isNotBlank() || it.name.isNotBlank() }
     }
     var resolvedFile by remember(doc.id, doc.fileId) { mutableStateOf<File?>(null) }
     var fileLookupDone by remember(doc.id, doc.fileId) { mutableStateOf(false) }
@@ -1591,25 +1768,25 @@ private fun FullScreenDocumentViewer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (doc.idNumber.isNotBlank()) {
+                if (firstCopyableVar != null) {
                     Row(
                         modifier = Modifier
                             .height(34.dp)
                             .background(colors.accent.copy(alpha = 0.22f))
                             .border(LikkhoHairlineBorder, colors.accent, RectangleShape)
-                            .clickable { onCopyId() }
+                            .clickable { onCopyVariable(firstCopyableVar) }
                             .padding(horizontal = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "Copy ID",
+                            contentDescription = "Copy",
                             tint = Color.White,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "Copy ID",
+                            text = "Copy",
                             fontFamily = LikkhoFontFamilies.Sans,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 11.sp,
@@ -1738,50 +1915,64 @@ private fun FullScreenDocumentViewer(
             }
         }
 
-        // Bottom ID Quick-Bar (if ID Number is set)
-        if (doc.idNumber.isNotBlank()) {
+        // Bottom Variables Quick-Bar (if Variables are set)
+        if (resolvedVars.isNotEmpty()) {
             HorizontalDivider(thickness = 1.dp, color = Color(0xFF272D34))
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF14181E))
-                    .clickable { onCopyId() }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = "ID",
-                        fontFamily = LikkhoFontFamilies.Mono,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        color = Color(0xFF9AA0A6)
-                    )
-                    Text(
-                        text = doc.idNumber,
-                        style = TextStyle(
-                            fontFamily = LikkhoFontFamilies.Mono,
+                resolvedVars.forEachIndexed { idx, variable ->
+                    if (idx > 0) {
+                        HorizontalDivider(thickness = 1.dp, color = Color(0xFF272D34))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onCopyVariable(variable) }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (variable.name.isNotBlank()) {
+                                Text(
+                                    text = variable.name.uppercase(Locale.US),
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF9AA0A6),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = variable.value.ifBlank { variable.name },
+                                style = TextStyle(
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = Color.White,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "Tap to copy",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            color = Color.White,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            color = colors.accent
+                        )
+                    }
                 }
-                Text(
-                    text = "Tap to copy",
-                    fontFamily = LikkhoFontFamilies.Sans,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.accent
-                )
             }
         }
     }

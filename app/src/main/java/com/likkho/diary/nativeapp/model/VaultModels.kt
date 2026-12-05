@@ -584,11 +584,32 @@ enum class DocumentCategory(val wireValue: String, val displayLabel: String) {
     }
 }
 
+data class DocumentVariable(
+    val id: String,
+    val name: String = "",
+    val value: String = ""
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("value", value)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject, fallbackIdx: Int = 0): DocumentVariable = DocumentVariable(
+            id = obj.optString("id").ifBlank { "var_${fallbackIdx}_${obj.optString("name", "")}" },
+            name = obj.optString("name", ""),
+            value = obj.optString("value", "")
+        )
+    }
+}
+
 data class PersonalDocument(
     val id: String,
     val title: String,
     val category: DocumentCategory = DocumentCategory.OTHER,
     val idNumber: String = "",
+    val variables: List<DocumentVariable> = emptyList(),
     val fileId: String? = null,
     val fileName: String = "",
     val mimeType: String = "",
@@ -600,11 +621,23 @@ data class PersonalDocument(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 ) {
+    fun resolvedVariables(): List<DocumentVariable> {
+        val clean = variables.filter { it.name.isNotBlank() || it.value.isNotBlank() }
+        if (clean.isNotEmpty()) return clean
+        if (idNumber.isNotBlank()) {
+            return listOf(DocumentVariable(id = "var_legacy_id", name = "ID", value = idNumber.trim()))
+        }
+        return emptyList()
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("title", title)
         put("category", category.wireValue)
         put("idNumber", idNumber)
+        put("variables", JSONArray().apply {
+            variables.forEach { put(it.toJson()) }
+        })
         put("fileId", fileId ?: JSONObject.NULL)
         put("fileName", fileName)
         put("mimeType", mimeType)
@@ -618,22 +651,41 @@ data class PersonalDocument(
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): PersonalDocument = PersonalDocument(
-            id = obj.optString("id"),
-            title = obj.optString("title", ""),
-            category = DocumentCategory.fromWire(obj.optString("category", "other")),
-            idNumber = obj.optString("idNumber", ""),
-            fileId = obj.optString("fileId").takeIf { it.isNotEmpty() && !obj.isNull("fileId") },
-            fileName = obj.optString("fileName", ""),
-            mimeType = obj.optString("mimeType", ""),
-            fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
-            notes = obj.optString("notes", ""),
-            issuedDate = obj.optString("issuedDate", ""),
-            expiryDate = obj.optString("expiryDate", ""),
-            pinned = obj.optBoolean("pinned", false),
-            createdAt = obj.optLong("createdAt", 0L),
-            updatedAt = obj.optLong("updatedAt", 0L)
-        )
+        fun fromJson(obj: JSONObject): PersonalDocument {
+            val legacyId = obj.optString("idNumber", "")
+            val parsedVars = ArrayList<DocumentVariable>()
+            val varsArr = obj.optJSONArray("variables")
+            if (varsArr != null) {
+                for (i in 0 until varsArr.length()) {
+                    varsArr.optJSONObject(i)?.let { vObj ->
+                        val item = DocumentVariable.fromJson(vObj, i)
+                        if (item.name.isNotBlank() || item.value.isNotBlank()) {
+                            parsedVars.add(item)
+                        }
+                    }
+                }
+            }
+            if (parsedVars.isEmpty() && legacyId.isNotBlank()) {
+                parsedVars.add(DocumentVariable(id = "var_legacy_id", name = "ID", value = legacyId))
+            }
+            return PersonalDocument(
+                id = obj.optString("id"),
+                title = obj.optString("title", ""),
+                category = DocumentCategory.fromWire(obj.optString("category", "other")),
+                idNumber = legacyId,
+                variables = parsedVars,
+                fileId = obj.optString("fileId").takeIf { it.isNotEmpty() && !obj.isNull("fileId") },
+                fileName = obj.optString("fileName", ""),
+                mimeType = obj.optString("mimeType", ""),
+                fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
+                notes = obj.optString("notes", ""),
+                issuedDate = obj.optString("issuedDate", ""),
+                expiryDate = obj.optString("expiryDate", ""),
+                pinned = obj.optBoolean("pinned", false),
+                createdAt = obj.optLong("createdAt", 0L),
+                updatedAt = obj.optLong("updatedAt", 0L)
+            )
+        }
     }
 }
 

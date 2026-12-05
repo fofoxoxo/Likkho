@@ -179,7 +179,7 @@ jobs:
             cp -r app/src/main/java/* android/app/src/main/java/
           fi
 
-          # Copy repo-tracked native Android resources (app/src/main/res/* including bundled Cormorant Garamond fonts) into android/app/src/main/res/
+          # Copy repo-tracked native Android resources (app/src/main/res/* including bundled Nova Square fonts) into android/app/src/main/res/
           if [ -d "app/src/main/res" ]; then
             mkdir -p android/app/src/main/res
             cp -r app/src/main/res/* android/app/src/main/res/

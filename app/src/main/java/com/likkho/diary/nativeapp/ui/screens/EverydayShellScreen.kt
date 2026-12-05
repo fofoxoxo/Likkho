@@ -119,7 +119,7 @@ private enum class EverydayTodoFilter(val label: String) {
 /**
  * Main Space Homepage (`VaultMode.PRIMARY`).
  *
- * - Editorial Cormorant Garamond header with To-Dos shortcut drawer, Search, Instant Lock & Settings.
+ * - Editorial Nova Square header with To-Dos shortcut drawer, Search, Instant Lock & Settings.
  * - Live Date & Time card with seconds + bottom-corner Days Counter (configurable in Settings).
  * - Quick Notes logs below the clock card (Documents & Passwords moved to Settings).
  */

@@ -1205,9 +1205,16 @@ class NativeExportEngine(
                 documents.forEachIndexed { idx, doc ->
                     sb.append("## ").append(idx + 1).append(". ").append(doc.title.ifBlank { "Document" }).append("\n")
                     sb.append("- **Category:** ").append(doc.category.displayLabel).append("\n")
-                    if (doc.idNumber.isNotBlank()) sb.append("- **ID / Number:** ").append(doc.idNumber).append("\n")
+                    doc.resolvedVariables().forEach { variable ->
+                        val label = variable.name.ifBlank { "Variable" }
+                        if (variable.value.isNotBlank()) {
+                            sb.append("- **").append(label).append(":** ").append(variable.value).append("\n")
+                        } else if (variable.name.isNotBlank()) {
+                            sb.append("- **").append(label).append("**\n")
+                        }
+                    }
                     if (doc.issuedDate.isNotBlank()) sb.append("- **Issued Date:** ").append(doc.issuedDate).append("\n")
-                    if (doc.expiryDate.isNotBlank()) sb.append("- **Expiry Date:** ").append(doc.expiryDate).append("\n")
+                    sb.append("- **Expiry Date:** ").append(doc.expiryDate.ifBlank { "Never" }).append("\n")
                     if (doc.notes.isNotBlank()) sb.append("- **Notes:** ").append(doc.notes).append("\n")
 
                     val docFileId = doc.fileId

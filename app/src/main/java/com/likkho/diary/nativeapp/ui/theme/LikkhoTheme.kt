@@ -582,12 +582,11 @@ fun resolveLikkhoPalette(
 
 val LocalLikkhoColors = staticCompositionLocalOf { LightLikkhoColors }
 
-val CormorantGaramondFontFamily: FontFamily = FontFamily(
-    Font(R.font.cormorant_garamond_regular, FontWeight.Normal, FontStyle.Normal),
-    Font(R.font.cormorant_garamond_medium, FontWeight.Medium, FontStyle.Normal),
-    Font(R.font.cormorant_garamond_semibold, FontWeight.SemiBold, FontStyle.Normal),
-    Font(R.font.cormorant_garamond_bold, FontWeight.Bold, FontStyle.Normal),
-    Font(R.font.cormorant_garamond_italic, FontWeight.Normal, FontStyle.Italic)
+val NovaSquareFontFamily: FontFamily = FontFamily(
+    Font(R.font.nova_square_regular, FontWeight.Normal, FontStyle.Normal),
+    Font(R.font.nova_square_regular, FontWeight.Medium, FontStyle.Normal),
+    Font(R.font.nova_square_regular, FontWeight.SemiBold, FontStyle.Normal),
+    Font(R.font.nova_square_regular, FontWeight.Bold, FontStyle.Normal)
 )
 
 val SixtyfourFontFamily: FontFamily = FontFamily(
@@ -708,9 +707,9 @@ enum class AppDateTimeFont(
     ),
     SERIF_EDITORIAL(
         storageKey = "serif_editorial",
-        displayName = "Cormorant Serif",
-        badge = "POPULAR · SERIF",
-        sampleTag = "Classic editorial print serif",
+        displayName = "Nova Square",
+        badge = "POPULAR · DISPLAY",
+        sampleTag = "Geometric display typography",
         isUniqueTemplate = false
     ),
     SANS_CLEAN(
@@ -732,7 +731,7 @@ enum class AppDateTimeFont(
         SPACE_MONO -> SpaceMonoFontFamily
         IBM_PLEX_MONO -> IbmPlexMonoFontFamily
         FIRA_CODE -> FiraCodeFontFamily
-        SERIF_EDITORIAL -> CormorantGaramondFontFamily
+        SERIF_EDITORIAL -> NovaSquareFontFamily
         SANS_CLEAN -> FontFamily.SansSerif
     }
 
@@ -748,9 +747,10 @@ val LocalLikkhoDateTimeFont = staticCompositionLocalOf<FontFamily> { SpaceMonoFo
 val LocalLikkhoDateTimeFontMode = staticCompositionLocalOf { AppDateTimeFont.SPACE_MONO }
 
 object LikkhoFontFamilies {
-    val Serif: FontFamily = CormorantGaramondFontFamily
-    val Cormorant: FontFamily = CormorantGaramondFontFamily
-    val Prose: FontFamily = CormorantGaramondFontFamily
+    val Serif: FontFamily = NovaSquareFontFamily
+    val NovaSquare: FontFamily = NovaSquareFontFamily
+    val Cormorant: FontFamily = NovaSquareFontFamily
+    val Prose: FontFamily = NovaSquareFontFamily
     val Sans: FontFamily = FontFamily.SansSerif
     val Mono: FontFamily = FontFamily.Monospace
 }
