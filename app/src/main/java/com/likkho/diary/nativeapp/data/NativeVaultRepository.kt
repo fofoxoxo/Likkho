@@ -1417,6 +1417,17 @@ class NativeVaultRepository(context: Context) {
         }
     }
 
+    fun isStealthGameCoverFastHint(): Boolean {
+        if (!hasSecurityConfigFile()) return false
+        return if (safPrefs.contains(KEY_BOTH_PASSCODES_ACTIVE)) {
+            safPrefs.getBoolean(KEY_BOTH_PASSCODES_ACTIVE, false)
+        } else {
+            val bothActive = isDualVaultPasscodeActive()
+            safPrefs.edit().putBoolean(KEY_BOTH_PASSCODES_ACTIVE, bothActive).apply()
+            bothActive
+        }
+    }
+
     private fun readSecurityJson(): JSONObject {
         synchronized(securityLock) {
             cachedSecurityJson?.let { cached ->
@@ -1444,8 +1455,14 @@ class NativeVaultRepository(context: Context) {
             val root = File(appContext.filesDir, VAULTS_ROOT_DIR).apply { if (!exists()) mkdirs() }
             val ok = writeEncryptedText(File(root, FILE_SECURITY), obj.toString())
             cachedSecurityJson = JSONObject(obj.toString())
-            val hasAnyPin = obj.optString("primaryPinHash").isNotEmpty() || obj.optString("decoyPinHash").isNotEmpty()
-            safPrefs.edit().putBoolean(KEY_PASSCODE_PROTECTED, hasAnyPin).apply()
+            val hasPrimaryPin = obj.optString("primaryPinHash").isNotEmpty()
+            val hasDecoyPin = obj.optString("decoyPinHash").isNotEmpty()
+            val hasAnyPin = hasPrimaryPin || hasDecoyPin
+            val hasBothPins = hasPrimaryPin && hasDecoyPin
+            safPrefs.edit()
+                .putBoolean(KEY_PASSCODE_PROTECTED, hasAnyPin)
+                .putBoolean(KEY_BOTH_PASSCODES_ACTIVE, hasBothPins)
+                .apply()
             return ok
         }
     }
@@ -1453,6 +1470,11 @@ class NativeVaultRepository(context: Context) {
     fun isAppPasscodeProtectionEnabled(): Boolean {
         val obj = readSecurityJson()
         return obj.optString("primaryPinHash").isNotEmpty() || obj.optString("decoyPinHash").isNotEmpty()
+    }
+
+    fun isDualVaultPasscodeActive(): Boolean {
+        val obj = readSecurityJson()
+        return obj.optString("primaryPinHash").isNotEmpty() && obj.optString("decoyPinHash").isNotEmpty()
     }
 
     fun hasPrimaryPasscode(): Boolean = readSecurityJson().optString("primaryPinHash").isNotEmpty()
@@ -2083,6 +2105,7 @@ class NativeVaultRepository(context: Context) {
         private const val KEY_SAF_TREE_URI = "saf_base_tree_uri"
         private const val KEY_SAF_DECOY_TREE_URI = "saf_decoy_base_tree_uri"
         private const val KEY_PASSCODE_PROTECTED = "app_passcode_protection_enabled"
+        private const val KEY_BOTH_PASSCODES_ACTIVE = "app_both_passcodes_active"
         private const val KEY_BIOMETRIC_ENABLED = "native_biometric_unlock_enabled"
         private const val KEY_DARK_THEME = "native_dark_theme_enabled"
         private const val KEY_THEME_MODE = "native_app_theme_mode"

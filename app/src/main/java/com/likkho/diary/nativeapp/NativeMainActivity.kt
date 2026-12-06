@@ -74,6 +74,7 @@ import com.likkho.diary.nativeapp.ui.screens.SecretWritingEditorScreen
 import com.likkho.diary.nativeapp.ui.screens.SecretWritingScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsSubPage
+import com.likkho.diary.nativeapp.ui.screens.StealthWordGameScreen
 import com.likkho.diary.nativeapp.ui.screens.TodoModal
 import com.likkho.diary.nativeapp.ui.theme.AppDateTimeFont
 import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
@@ -127,6 +128,8 @@ class NativeMainActivity : FragmentActivity() {
     private var appDateTimeFont by mutableStateOf(AppDateTimeFont.SPACE_MONO)
     private var currentHourOfDay by mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
     private var isLocked by mutableStateOf(true)
+    private var isStealthGameCoverEnabled by mutableStateOf(false)
+    private var isPinScreenRevealedFromStealth by mutableStateOf(false)
     private var currentVaultMode by mutableStateOf(VaultMode.PRIMARY)
     private var currentRoute by mutableStateOf(NativeScreenRoute.HOME)
     private var settingsInitialSubPage by mutableStateOf(SettingsSubPage.MAIN)
@@ -202,6 +205,8 @@ class NativeMainActivity : FragmentActivity() {
         currentInstance = this
 
         val passcodeProtected = repository.isPasscodeProtectionFastHint()
+        isStealthGameCoverEnabled = passcodeProtected && repository.isStealthGameCoverFastHint()
+        isPinScreenRevealedFromStealth = false
 
         initPermissionLaunchers()
         applySystemBars(appThemeMode)
@@ -278,14 +283,28 @@ class NativeMainActivity : FragmentActivity() {
                         }
 
                         isLocked -> {
-                            PasscodeLockScreen(
-                                repository = repository,
-                                biometricsEnabled = repository.isBiometricEnabled() && repository.hasPrimaryPasscode(),
-                                isActivityForeground = isActivityForeground,
-                                onUnlocked = { unlockedMode ->
-                                    onVaultUnlocked(unlockedMode)
-                                }
-                            )
+                            if (isStealthGameCoverEnabled && !isPinScreenRevealedFromStealth) {
+                                StealthWordGameScreen(
+                                    onRevealPasscode = {
+                                        applySystemBars(appThemeMode)
+                                        isPinScreenRevealedFromStealth = true
+                                    }
+                                )
+                            } else {
+                                PasscodeLockScreen(
+                                    repository = repository,
+                                    biometricsEnabled = repository.isBiometricEnabled() && repository.hasPrimaryPasscode(),
+                                    isActivityForeground = isActivityForeground,
+                                    onBackToCover = if (isStealthGameCoverEnabled) {
+                                        { isPinScreenRevealedFromStealth = false }
+                                    } else {
+                                        null
+                                    },
+                                    onUnlocked = { unlockedMode ->
+                                        onVaultUnlocked(unlockedMode)
+                                    }
+                                )
+                            }
                         }
 
                         else -> {
@@ -559,13 +578,16 @@ class NativeMainActivity : FragmentActivity() {
             hydratePrimaryVaultAtStartup()
         } else {
             lifecycleScope.launch {
-                val verifiedProtected = withContext(Dispatchers.IO) {
-                    repository.isAppPasscodeProtectionEnabled()
+                val (verifiedProtected, verifiedStealthDual) = withContext(Dispatchers.IO) {
+                    repository.isAppPasscodeProtectionEnabled() to repository.isDualVaultPasscodeActive()
                 }
                 if (!verifiedProtected) {
+                    isStealthGameCoverEnabled = false
+                    isPinScreenRevealedFromStealth = false
                     applyPasscodeSecurityFlags(false)
                     hydratePrimaryVaultAtStartup()
                 } else {
+                    isStealthGameCoverEnabled = verifiedStealthDual
                     withContext(Dispatchers.IO) {
                         val primaryNotes = repository.loadQuickNotes(VaultMode.PRIMARY)
                         QuickNoteSystemSync.cancelAllLegacyQuickNoteNotifications(this@NativeMainActivity, primaryNotes)
@@ -618,8 +640,13 @@ class NativeMainActivity : FragmentActivity() {
         isDismissingStandaloneModal = false
         if (repository.isAppPasscodeProtectionEnabled() && !isSystemPickerActive) {
             showRecentsPrivacyShield()
-            if (!isChangingConfigurations && !isLocked) {
-                lockVault()
+            if (!isChangingConfigurations) {
+                if (!isLocked) {
+                    lockVault()
+                } else {
+                    isStealthGameCoverEnabled = repository.isDualVaultPasscodeActive()
+                    isPinScreenRevealedFromStealth = false
+                }
             }
         }
         super.onStop()
@@ -764,7 +791,9 @@ class NativeMainActivity : FragmentActivity() {
                 editingLog = null
                 statusBanner = null
                 currentRoute = NativeScreenRoute.HOME
+                isPinScreenRevealedFromStealth = false
                 isLocked = false
+                applySystemBars(appThemeMode)
             } finally {
                 isHydratingVault = false
             }
@@ -810,7 +839,10 @@ class NativeMainActivity : FragmentActivity() {
         secretMediaItems = emptyList()
         statusBanner = null
         currentRoute = NativeScreenRoute.HOME
+        isStealthGameCoverEnabled = repository.isAppPasscodeProtectionEnabled() && repository.isDualVaultPasscodeActive()
+        isPinScreenRevealedFromStealth = false
         isLocked = true
+        applySystemBars(appThemeMode)
         applyPasscodeSecurityFlags(repository.isAppPasscodeProtectionEnabled())
     }
 
@@ -834,6 +866,8 @@ class NativeMainActivity : FragmentActivity() {
         editingSecretTextDoc = null
         currentVaultMode = VaultMode.PRIMARY
         currentRoute = NativeScreenRoute.HOME
+        isStealthGameCoverEnabled = false
+        isPinScreenRevealedFromStealth = false
         isLocked = false
         applySystemBars(AppThemeMode.LIGHT)
         applyPasscodeSecurityFlags(false)

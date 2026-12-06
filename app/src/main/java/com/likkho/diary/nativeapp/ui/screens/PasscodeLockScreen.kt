@@ -2,6 +2,7 @@ package com.likkho.diary.nativeapp.ui.screens
 
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.animateColorAsState
@@ -25,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -80,6 +82,7 @@ fun PasscodeLockScreen(
     repository: NativeVaultRepository,
     biometricsEnabled: Boolean = repository.isBiometricEnabled(),
     isActivityForeground: Boolean = true,
+    onBackToCover: (() -> Unit)? = null,
     onUnlocked: (VaultMode) -> Unit,
     onRequestBiometric: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -227,6 +230,12 @@ fun PasscodeLockScreen(
         }
     }
 
+    BackHandler(enabled = onBackToCover != null) {
+        pendingVerifyJob?.cancel()
+        cancelBiometricPrompt()
+        onBackToCover?.invoke()
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             pendingVerifyJob?.cancel()
@@ -325,11 +334,42 @@ fun PasscodeLockScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top Identity
+        // Top Identity (with optional Back button to return to stealth game cover)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(top = 12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
         ) {
+            if (onBackToCover != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(colors.surface)
+                            .border(1.dp, colors.border)
+                            .clickable {
+                                pendingVerifyJob?.cancel()
+                                cancelBiometricPrompt()
+                                onBackToCover.invoke()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back",
+                            tint = colors.muted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            } else {
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             Box(
                 modifier = Modifier
                     .size(56.dp)
