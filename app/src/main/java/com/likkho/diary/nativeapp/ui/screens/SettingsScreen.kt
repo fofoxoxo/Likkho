@@ -171,7 +171,7 @@ private data class GithubUpdateCheckResult(
     val error: String? = null
 )
 
-private const val APP_CURRENT_VERSION = "4.0.2"
+private const val APP_CURRENT_VERSION = "4.0.3"
 private const val DEFAULT_GITHUB_REPO = "fofoxoxo/Likkho"
 private const val AUTHOR_NAME = "Abhishek Giri"
 private const val AUTHOR_EMAIL = "abhishekgiri.dev@gmail.com"

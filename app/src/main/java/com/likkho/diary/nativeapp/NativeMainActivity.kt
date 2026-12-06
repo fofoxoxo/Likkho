@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -74,7 +75,7 @@ import com.likkho.diary.nativeapp.ui.screens.SecretWritingEditorScreen
 import com.likkho.diary.nativeapp.ui.screens.SecretWritingScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsScreen
 import com.likkho.diary.nativeapp.ui.screens.SettingsSubPage
-import com.likkho.diary.nativeapp.ui.screens.StealthWordGameScreen
+import com.likkho.diary.nativeapp.ui.screens.StealthDictionaryWikiScreen
 import com.likkho.diary.nativeapp.ui.screens.TodoModal
 import com.likkho.diary.nativeapp.ui.theme.AppDateTimeFont
 import com.likkho.diary.nativeapp.ui.theme.AppThemeMode
@@ -130,6 +131,7 @@ class NativeMainActivity : FragmentActivity() {
     private var isLocked by mutableStateOf(true)
     private var isStealthGameCoverEnabled by mutableStateOf(false)
     private var isPinScreenRevealedFromStealth by mutableStateOf(false)
+    private var stealthCoverSessionSeq by mutableIntStateOf(0)
     private var currentVaultMode by mutableStateOf(VaultMode.PRIMARY)
     private var currentRoute by mutableStateOf(NativeScreenRoute.HOME)
     private var settingsInitialSubPage by mutableStateOf(SettingsSubPage.MAIN)
@@ -284,19 +286,24 @@ class NativeMainActivity : FragmentActivity() {
 
                         isLocked -> {
                             if (isStealthGameCoverEnabled && !isPinScreenRevealedFromStealth) {
-                                StealthWordGameScreen(
-                                    onRevealPasscode = {
-                                        applySystemBars(appThemeMode)
-                                        isPinScreenRevealedFromStealth = true
-                                    }
-                                )
+                                key(stealthCoverSessionSeq) {
+                                    StealthDictionaryWikiScreen(
+                                        onRevealPasscode = {
+                                            applySystemBars(appThemeMode)
+                                            isPinScreenRevealedFromStealth = true
+                                        }
+                                    )
+                                }
                             } else {
                                 PasscodeLockScreen(
                                     repository = repository,
                                     biometricsEnabled = repository.isBiometricEnabled() && repository.hasPrimaryPasscode(),
                                     isActivityForeground = isActivityForeground,
                                     onBackToCover = if (isStealthGameCoverEnabled) {
-                                        { isPinScreenRevealedFromStealth = false }
+                                        {
+                                            stealthCoverSessionSeq += 1
+                                            isPinScreenRevealedFromStealth = false
+                                        }
                                     } else {
                                         null
                                     },
@@ -646,6 +653,7 @@ class NativeMainActivity : FragmentActivity() {
                 } else {
                     isStealthGameCoverEnabled = repository.isDualVaultPasscodeActive()
                     isPinScreenRevealedFromStealth = false
+                    stealthCoverSessionSeq += 1
                 }
             }
         }
@@ -841,6 +849,7 @@ class NativeMainActivity : FragmentActivity() {
         currentRoute = NativeScreenRoute.HOME
         isStealthGameCoverEnabled = repository.isAppPasscodeProtectionEnabled() && repository.isDualVaultPasscodeActive()
         isPinScreenRevealedFromStealth = false
+        stealthCoverSessionSeq += 1
         isLocked = true
         applySystemBars(appThemeMode)
         applyPasscodeSecurityFlags(repository.isAppPasscodeProtectionEnabled())

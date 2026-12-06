@@ -334,7 +334,7 @@ fun PasscodeLockScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top Identity (with optional Back button to return to stealth game cover)
+        // Top Identity (with optional Back button to return to stealth cover)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
