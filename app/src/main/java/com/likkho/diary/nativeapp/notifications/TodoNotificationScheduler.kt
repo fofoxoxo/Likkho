@@ -62,6 +62,8 @@ object TodoNotificationScheduler {
     private const val RECEIVER_CLASS = "com.likkho.diary.TodoReceiver"
     private const val WIDGET_CLASS = "com.likkho.diary.LikkhoWidgetProvider"
     private const val TODO_TILE_CLASS = "com.likkho.diary.LikkhoTodoTileService"
+    private const val QUICK_NOTE_TILE_CLASS = "com.likkho.diary.LikkhoQuickNoteTileService"
+    private const val MIC_TILE_CLASS = "com.likkho.diary.LikkhoMicTileService"
 
     private val backgroundExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -118,10 +120,15 @@ object TodoNotificationScheduler {
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        refreshAllQuickSettingsTiles(appCtx)
+    }
+
+    fun refreshAllQuickSettingsTiles(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val appCtx = context.applicationContext
+        listOf(TODO_TILE_CLASS, QUICK_NOTE_TILE_CLASS, MIC_TILE_CLASS).forEach { cls ->
             runCatching {
-                val tileComp = ComponentName(appCtx, TODO_TILE_CLASS)
-                TileService.requestListeningState(appCtx, tileComp)
+                TileService.requestListeningState(appCtx, ComponentName(appCtx, cls))
             }
         }
     }
@@ -405,6 +412,7 @@ object TodoNotificationScheduler {
             val repo = NativeVaultRepository(context)
             val todos = repo.loadTodos(VaultMode.PRIMARY)
             resyncAll(context, todos)
+            refreshAllQuickSettingsTiles(context)
             return
         }
 
