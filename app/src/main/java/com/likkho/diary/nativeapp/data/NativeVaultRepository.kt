@@ -1417,8 +1417,16 @@ class NativeVaultRepository(context: Context) {
         }
     }
 
+    fun isStealthCoverToggleEnabled(): Boolean =
+        safPrefs.getBoolean(KEY_STEALTH_COVER_ENABLED, true)
+
+    fun setStealthCoverToggleEnabled(enabled: Boolean) {
+        safPrefs.edit().putBoolean(KEY_STEALTH_COVER_ENABLED, enabled).apply()
+    }
+
     fun isStealthGameCoverFastHint(): Boolean {
         if (!hasSecurityConfigFile()) return false
+        if (!isStealthCoverToggleEnabled()) return false
         return if (safPrefs.contains(KEY_BOTH_PASSCODES_ACTIVE)) {
             safPrefs.getBoolean(KEY_BOTH_PASSCODES_ACTIVE, false)
         } else {
@@ -1475,6 +1483,10 @@ class NativeVaultRepository(context: Context) {
     fun isDualVaultPasscodeActive(): Boolean {
         val obj = readSecurityJson()
         return obj.optString("primaryPinHash").isNotEmpty() && obj.optString("decoyPinHash").isNotEmpty()
+    }
+
+    fun shouldShowStealthCover(): Boolean {
+        return isAppPasscodeProtectionEnabled() && isDualVaultPasscodeActive() && isStealthCoverToggleEnabled()
     }
 
     fun hasPrimaryPasscode(): Boolean = readSecurityJson().optString("primaryPinHash").isNotEmpty()
@@ -2106,6 +2118,7 @@ class NativeVaultRepository(context: Context) {
         private const val KEY_SAF_DECOY_TREE_URI = "saf_decoy_base_tree_uri"
         private const val KEY_PASSCODE_PROTECTED = "app_passcode_protection_enabled"
         private const val KEY_BOTH_PASSCODES_ACTIVE = "app_both_passcodes_active"
+        private const val KEY_STEALTH_COVER_ENABLED = "app_stealth_cover_enabled"
         private const val KEY_BIOMETRIC_ENABLED = "native_biometric_unlock_enabled"
         private const val KEY_DARK_THEME = "native_dark_theme_enabled"
         private const val KEY_THEME_MODE = "native_app_theme_mode"

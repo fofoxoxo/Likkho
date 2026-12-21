@@ -586,7 +586,7 @@ class NativeMainActivity : FragmentActivity() {
         } else {
             lifecycleScope.launch {
                 val (verifiedProtected, verifiedStealthDual) = withContext(Dispatchers.IO) {
-                    repository.isAppPasscodeProtectionEnabled() to repository.isDualVaultPasscodeActive()
+                    repository.isAppPasscodeProtectionEnabled() to repository.shouldShowStealthCover()
                 }
                 if (!verifiedProtected) {
                     isStealthGameCoverEnabled = false
@@ -651,7 +651,7 @@ class NativeMainActivity : FragmentActivity() {
                 if (!isLocked) {
                     lockVault()
                 } else {
-                    isStealthGameCoverEnabled = repository.isDualVaultPasscodeActive()
+                    isStealthGameCoverEnabled = repository.shouldShowStealthCover()
                     isPinScreenRevealedFromStealth = false
                     stealthCoverSessionSeq += 1
                 }
@@ -847,7 +847,7 @@ class NativeMainActivity : FragmentActivity() {
         secretMediaItems = emptyList()
         statusBanner = null
         currentRoute = NativeScreenRoute.HOME
-        isStealthGameCoverEnabled = repository.isAppPasscodeProtectionEnabled() && repository.isDualVaultPasscodeActive()
+        isStealthGameCoverEnabled = repository.shouldShowStealthCover()
         isPinScreenRevealedFromStealth = false
         stealthCoverSessionSeq += 1
         isLocked = true

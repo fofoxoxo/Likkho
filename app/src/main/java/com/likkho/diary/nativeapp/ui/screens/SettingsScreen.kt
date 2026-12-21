@@ -171,7 +171,7 @@ private data class GithubUpdateCheckResult(
     val error: String? = null
 )
 
-private const val APP_CURRENT_VERSION = "4.0.4"
+private const val APP_CURRENT_VERSION = "4.0.5"
 private const val DEFAULT_GITHUB_REPO = "fofoxoxo/Likkho"
 private const val AUTHOR_NAME = "Abhishek Giri"
 private const val AUTHOR_EMAIL = "abhishekgiri.dev@gmail.com"
@@ -243,6 +243,7 @@ fun SettingsScreen(
     var hasPrimaryPasscode by remember(vaultMode) { mutableStateOf(repository.hasPrimaryPasscode()) }
     var hasDecoyPasscode by remember(vaultMode) { mutableStateOf(repository.hasDecoyPasscode()) }
     var isBiometricEnabled by remember(vaultMode) { mutableStateOf(repository.isBiometricEnabled()) }
+    var isStealthCoverEnabled by remember(vaultMode) { mutableStateOf(repository.isStealthCoverToggleEnabled()) }
     var todoRetentionDays by remember(vaultMode) { mutableIntStateOf(repository.getTodoRetentionDays()) }
     var isUpdatingRetention by remember { mutableStateOf(false) }
 
@@ -835,6 +836,30 @@ fun SettingsScreen(
                         enabled = hasPrimaryPasscode,
                         onCheckedChange = { handleBiometricToggle(it) }
                     )
+
+                    if (hasPrimaryPasscode && hasDecoyPasscode) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                        SettingsSwitchRow(
+                            icon = Icons.Outlined.VisibilityOff,
+                            title = "Stealth Cover Screen",
+                            subtitle = if (isStealthCoverEnabled) {
+                                "Opens Dictionary & Wikipedia before PIN lock screen"
+                            } else {
+                                "Off (Opens PIN lock screen directly)"
+                            },
+                            checked = isStealthCoverEnabled,
+                            enabled = true,
+                            onCheckedChange = { enabled ->
+                                isStealthCoverEnabled = enabled
+                                repository.setStealthCoverToggleEnabled(enabled)
+                                statusToast = if (enabled) {
+                                    "Stealth cover enabled."
+                                } else {
+                                    "Stealth cover disabled."
+                                }
+                            }
+                        )
+                    }
                 }
             }
 
@@ -1076,6 +1101,7 @@ fun SettingsScreen(
             onSaved = {
                 hasPrimaryPasscode = repository.hasPrimaryPasscode()
                 hasDecoyPasscode = repository.hasDecoyPasscode()
+                isStealthCoverEnabled = repository.isStealthCoverToggleEnabled()
                 showPasscodeDialog = false
                 statusToast = "Passcode saved."
             },
@@ -1083,6 +1109,7 @@ fun SettingsScreen(
                 hasPrimaryPasscode = repository.hasPrimaryPasscode()
                 hasDecoyPasscode = repository.hasDecoyPasscode()
                 isBiometricEnabled = repository.isBiometricEnabled()
+                isStealthCoverEnabled = repository.isStealthCoverToggleEnabled()
                 showPasscodeDialog = false
                 if (removedDecoy && vaultMode == VaultMode.DECOY) {
                     onSwitchedToPrimaryVault()
