@@ -884,7 +884,7 @@ jobs:
           # 2. Remove legacy Capacitor MainActivity.java stub (NativeMainActivity.kt is now the launcher Activity)
           rm -f "$PKG_DIR/MainActivity.java"
 
-      - name: Build Android Debug APK, Release APK & Release AAB (v4.0.6)
+      - name: Build Android Debug APK, Release APK & Release AAB (v4.0.7)
         working-directory: ./android
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -912,7 +912,7 @@ jobs:
           fi
 
           if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk release-apks/likkho-debug-v4.0.6.apk
+            cp app/build/outputs/apk/debug/app-debug.apk release-apks/likkho-debug-v4.0.7.apk
           else
             echo "::error::FATAL: Debug APK (app-debug.apk) not found."
             exit 1
@@ -920,14 +920,14 @@ jobs:
 
           if [ "$BUILD_RELEASE" = true ]; then
             if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-              cp app/build/outputs/apk/release/app-release.apk release-apks/likkho-release-v4.0.6.apk
+              cp app/build/outputs/apk/release/app-release.apk release-apks/likkho-release-v4.0.7.apk
             else
               echo "::error::FATAL: Signed release APK (app-release.apk) not found. Unsigned APK will not be uploaded."
               exit 1
             fi
 
             if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
-              cp app/build/outputs/bundle/release/app-release.aab release-apks/likkho-release-v4.0.6.aab
+              cp app/build/outputs/bundle/release/app-release.aab release-apks/likkho-release-v4.0.7.aab
             else
               echo "::error::FATAL: Signed release AAB (app-release.aab) not found. Unsigned AAB will not be uploaded."
               exit 1
@@ -939,8 +939,8 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: likkho-debug-v4.0.6-apk
-          path: android/release-apks/likkho-debug-v4.0.6.apk
+          name: likkho-debug-v4.0.7-apk
+          path: android/release-apks/likkho-debug-v4.0.7.apk
           retention-days: 30
           compression-level: 0
 
@@ -948,8 +948,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
         uses: actions/upload-artifact@v4
         with:
-          name: likkho-release-v4.0.6-apk
-          path: android/release-apks/likkho-release-v4.0.6.apk
+          name: likkho-release-v4.0.7-apk
+          path: android/release-apks/likkho-release-v4.0.7.apk
           retention-days: 30
           compression-level: 0
 
@@ -957,33 +957,33 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
         uses: actions/upload-artifact@v4
         with:
-          name: likkho-release-v4.0.6-aab
-          path: android/release-apks/likkho-release-v4.0.6.aab
+          name: likkho-release-v4.0.7-aab
+          path: android/release-apks/likkho-release-v4.0.7.aab
           retention-days: 30
           compression-level: 0
 
-      - name: Publish GitHub Release (v4.0.6)
+      - name: Publish GitHub Release (v4.0.7)
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.build_release == true)
         with:
-          tag_name: v4.0.6
-          name: "Likkho v4.0.6 — Uninstall Protection & Encrypted Password Export"
+          tag_name: v4.0.7
+          name: "Likkho v4.0.7 — Pure Random Password Generator & All-Format Second Space Imports"
           body: |
-            ## Likkho v4.0.6 Release Notes
+            ## Likkho v4.0.7 Release Notes
 
-            ### Improvements & Fixes:
-            - **Uninstall Protection (Zero-Policy Device Admin):** Added an optional **Uninstall Protection** toggle in **Settings → Security & Privacy** (empty policy list — no lock, wipe, or password permissions) to prevent accidental app deletion.
-            - **Persistent Password Sort Order:** Fixed the **A–Z / Recent** password sort chip resetting back to A–Z after navigating back or reopening the app.
-            - **Encrypted Password Export & Import/View (`.likkhopw`):** Added **Export Passwords** and **Import / View Passwords** under **Settings → Backup**. Files are encrypted with PBKDF2-HMAC-SHA256 + AES-256-GCM using your exact backup encryption key and can only be opened inside Likkho with that matching key.
+            ### Improvements & Features:
+            - **Pure Random Password Generator (12–200 Characters):** Expanded length range to **12–200** with a smooth slider, fine `−`/`+` steppers, and quick presets (`12`, `24`, `64`, `128`, `200`). Uses full printable ASCII character sets (`A–Z`, `a–z`, `0–9`, and all 32 symbols) with independent, unbiased `SecureRandom` selection.
+            - **All-Format Document Imports in Second Space:** Second Space now accepts **any document or file type** (PDF, Word, Excel, PowerPoint, ZIP/archives, images, audio, video, text/code, and binaries) stored safely inside the isolated `.nomedia` vault sandbox and included in encrypted backups.
+            - **Built-in Preview & OS Open-With Chooser:** Text/code opens in the built-in reader/editor and PDFs/images open in the built-in full-screen viewer (with an **Open With** button). Any file format without an in-app viewer automatically opens Android's **Open With** app chooser via scoped `FileProvider` permissions.
 
             ### Release Downloads:
-            - **Signed Release APK**: `likkho-release-v4.0.6.apk`
-            - **Signed Google Play App Bundle**: `likkho-release-v4.0.6.aab`
-            - **Debug APK**: `likkho-debug-v4.0.6.apk`
+            - **Signed Release APK**: `likkho-release-v4.0.7.apk`
+            - **Signed Google Play App Bundle**: `likkho-release-v4.0.7.aab`
+            - **Debug APK**: `likkho-debug-v4.0.7.apk`
           files: |
-            android/release-apks/likkho-release-v4.0.6.apk
-            android/release-apks/likkho-release-v4.0.6.aab
-            android/release-apks/likkho-debug-v4.0.6.apk
+            android/release-apks/likkho-release-v4.0.7.apk
+            android/release-apks/likkho-release-v4.0.7.aab
+            android/release-apks/likkho-debug-v4.0.7.apk
           draft: false
           prerelease: false
         env:

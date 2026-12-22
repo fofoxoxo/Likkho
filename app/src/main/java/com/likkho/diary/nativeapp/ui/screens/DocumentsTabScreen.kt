@@ -1979,7 +1979,7 @@ private fun FullScreenDocumentViewer(
 }
 
 @Composable
-private fun ZoomableImageCanvas(file: File) {
+internal fun ZoomableImageCanvas(file: File) {
     val colors = LikkhoTheme.colors
     var bitmap by remember(file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
     var loadFailed by remember(file.absolutePath) { mutableStateOf(false) }
@@ -2103,7 +2103,7 @@ private data class PdfPageInfo(
 )
 
 @Composable
-private fun NativePdfRendererViewer(
+internal fun NativePdfRendererViewer(
     file: File,
     onOpenExternal: () -> Unit
 ) {
@@ -2412,10 +2412,10 @@ private fun NativePdfRendererViewer(
     }
 }
 
-private const val SHARED_DOCS_CACHE_DIR = "shared_docs"
+internal const val SHARED_DOCS_CACHE_DIR = "shared_docs"
 private const val SHARED_DOCS_MAX_AGE_MS = 30L * 60L * 1000L
 
-private fun cleanupSharedDocsCache(context: Context) {
+internal fun cleanupSharedDocsCache(context: Context) {
     runCatching {
         val dir = File(context.cacheDir, SHARED_DOCS_CACHE_DIR)
         if (dir.exists() && dir.isDirectory) {
@@ -2440,19 +2440,57 @@ private fun resolveDocFileKind(doc: PersonalDocument): DocFileKind {
     }
 }
 
-private fun sanitizeShareFileName(rawName: String, fallbackExt: String): String {
+internal fun sanitizeShareFileName(rawName: String, fallbackExt: String): String {
     val cleaned = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('_')
     return if (cleaned.isNotBlank()) cleaned else "document_${System.currentTimeMillis()}.$fallbackExt"
 }
 
-private fun inferMimeType(fileName: String): String {
-    return when (fileName.substringAfterLast('.', "").lowercase(Locale.US)) {
+internal fun inferMimeType(fileName: String): String {
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+    return when (ext) {
         "pdf" -> "application/pdf"
         "png" -> "image/png"
         "webp" -> "image/webp"
         "gif" -> "image/gif"
+        "bmp" -> "image/bmp"
+        "heic" -> "image/heic"
+        "heif" -> "image/heif"
         "jpg", "jpeg" -> "image/jpeg"
-        else -> "application/octet-stream"
+        "doc" -> "application/msword"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "xls" -> "application/vnd.ms-excel"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "ppt" -> "application/vnd.ms-powerpoint"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "odt" -> "application/vnd.oasis.opendocument.text"
+        "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+        "odp" -> "application/vnd.oasis.opendocument.presentation"
+        "rtf" -> "application/rtf"
+        "epub" -> "application/epub+zip"
+        "zip" -> "application/zip"
+        "rar" -> "application/x-rar-compressed"
+        "7z" -> "application/x-7z-compressed"
+        "tar" -> "application/x-tar"
+        "gz" -> "application/gzip"
+        "apk" -> "application/vnd.android.package-archive"
+        "mp4", "m4v" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "wav" -> "audio/wav"
+        "ogg" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "aac" -> "audio/aac"
+        "txt", "log", "md" -> "text/plain"
+        "csv" -> "text/csv"
+        "json" -> "application/json"
+        "xml" -> "application/xml"
+        "html", "htm" -> "text/html"
+        else -> android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
     }
 }
 

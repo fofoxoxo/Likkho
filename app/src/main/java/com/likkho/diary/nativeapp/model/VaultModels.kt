@@ -792,11 +792,12 @@ enum class SecretMediaType(val wireValue: String, val displayLabel: String) {
     PHOTO("photo", "Photo"),
     VIDEO("video", "Video"),
     AUDIO("audio", "Audio"),
-    TEXT("text", "Text File");
+    TEXT("text", "Text File"),
+    DOCUMENT("document", "Document");
 
     companion object {
         fun fromWire(value: String?): SecretMediaType =
-            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: PHOTO
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: DOCUMENT
     }
 }
 

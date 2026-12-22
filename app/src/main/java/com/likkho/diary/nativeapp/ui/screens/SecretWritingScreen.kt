@@ -1,5 +1,6 @@
 package com.likkho.diary.nativeapp.ui.screens
 
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
@@ -32,6 +33,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
@@ -80,7 +83,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +97,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.core.text.HtmlCompat
 import com.likkho.diary.nativeapp.data.NativeVaultRepository
 import com.likkho.diary.nativeapp.export.NativeExportFormat
@@ -111,6 +117,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -148,6 +155,7 @@ private data class SecretEntryUnlockRequest(
 
 private enum class SecretTextUnlockAction {
     OPEN,
+    OPEN_EXTERNAL,
     EDIT,
     COPY,
     MANAGE_PIN,
@@ -212,6 +220,7 @@ fun SecretWritingScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LikkhoTheme.colors
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -229,6 +238,7 @@ fun SecretWritingScreen(
     var showMigrateLegacyDialog by remember { mutableStateOf(false) }
 
     var pendingDeleteTextDoc by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
+    var viewingSecretFileItem by remember { mutableStateOf<SecretVaultMediaItem?>(null) }
     var localToastMessage by remember { mutableStateOf<String?>(null) }
     var isImportingFiles by remember { mutableStateOf(false) }
 
@@ -236,6 +246,68 @@ fun SecretWritingScreen(
         if (localToastMessage != null) {
             delay(2800L)
             localToastMessage = null
+        }
+    }
+
+    fun openSecretFileWithOs(item: SecretVaultMediaItem) {
+        val fId = item.fileId ?: run {
+            localToastMessage = "File data not found."
+            return
+        }
+        scope.launch {
+            val viewIntentRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    cleanupSharedDocsCache(context)
+                    val source = repository.resolveSecretMediaFile(VaultMode.DECOY, fId)
+                        ?: error("Document file not found in vault.")
+                    val safeName = sanitizeShareFileName(
+                        item.fileName.ifBlank { source.name },
+                        source.extension.ifBlank { "bin" }
+                    )
+                    val cacheDir = File(context.cacheDir, SHARED_DOCS_CACHE_DIR).apply {
+                        if (!exists()) mkdirs()
+                    }
+                    val tempFile = File(cacheDir, safeName)
+                    source.inputStream().use { inp ->
+                        tempFile.outputStream().use { out -> inp.copyTo(out, 32_768) }
+                    }
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        tempFile,
+                        safeName
+                    )
+                    val resolvedMime = item.mimeType
+                        .takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                        ?: inferMimeType(safeName)
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, resolvedMime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    Intent.createChooser(viewIntent, "Open ${item.title.ifBlank { "document" }} with")
+                        .apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                }
+            }
+            viewIntentRes.onSuccess { chooser ->
+                onSystemPickerStateChanged(true)
+                runCatching { context.startActivity(chooser) }
+                    .onFailure {
+                        onSystemPickerStateChanged(false)
+                        localToastMessage = "No app available on this device to open this file."
+                    }
+            }.onFailure { err ->
+                localToastMessage = "Unable to open file: ${err.message}"
+            }
+        }
+    }
+
+    fun openSecretDocumentSmart(item: SecretVaultMediaItem) {
+        if (item.mediaType == SecretMediaType.TEXT) {
+            onOpenTextDocument(item)
+        } else if (secretViewerKind(item) != SecretBuiltInViewerKind.NONE) {
+            viewingSecretFileItem = item
+        } else {
+            openSecretFileWithOs(item)
         }
     }
 
@@ -248,11 +320,16 @@ fun SecretWritingScreen(
             isImportingFiles = true
             try {
                 var importedCount = 0
-                var skippedBinaryCount = 0
+                var failedCount = 0
                 var latest = secretMediaItems
                 for (uri in uris) {
                     val imported = withContext(Dispatchers.IO) {
-                        repository.importSecretMediaFromUri(VaultMode.DECOY, uri, SecretMediaType.TEXT)
+                        repository.importSecretMediaFromUri(
+                            mode = VaultMode.DECOY,
+                            uri = uri,
+                            mediaTypeHint = null,
+                            preferTextIfReadable = true
+                        )
                     }
                     if (imported != null) {
                         latest = withContext(Dispatchers.IO) {
@@ -260,19 +337,19 @@ fun SecretWritingScreen(
                         }
                         importedCount++
                     } else {
-                        skippedBinaryCount++
+                        failedCount++
                     }
                 }
                 if (importedCount > 0) {
                     onSecretMediaItemsUpdated(latest)
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    localToastMessage = if (skippedBinaryCount > 0) {
-                        "Imported $importedCount ${if (importedCount == 1) "file" else "files"} ($skippedBinaryCount non-text skipped)."
+                    localToastMessage = if (failedCount > 0) {
+                        "Imported $importedCount ${if (importedCount == 1) "document" else "documents"} ($failedCount failed)."
                     } else {
-                        "Imported $importedCount ${if (importedCount == 1) "file" else "files"} into Secret Writing."
+                        "Imported $importedCount ${if (importedCount == 1) "document" else "documents"} into Secret Writing."
                     }
                 } else {
-                    localToastMessage = "Could not import selected file as text or code."
+                    localToastMessage = "Could not import selected document."
                 }
             } finally {
                 isImportingFiles = false
@@ -281,11 +358,12 @@ fun SecretWritingScreen(
     }
 
     val encryptedTextItems = remember(secretMediaItems) {
-        secretMediaItems.filter { it.mediaType == SecretMediaType.TEXT }
+        secretMediaItems
     }
 
     BackHandler(
-        enabled = openMenuKey != null ||
+        enabled = viewingSecretFileItem != null ||
+            openMenuKey != null ||
             pendingUnlockRequest != null ||
             pendingTextUnlockRequest != null ||
             pinManageTextDoc != null ||
@@ -296,6 +374,7 @@ fun SecretWritingScreen(
             isSearchOpen
     ) {
         when {
+            viewingSecretFileItem != null -> viewingSecretFileItem = null
             openMenuKey != null -> openMenuKey = null
             pendingUnlockRequest != null -> pendingUnlockRequest = null
             pendingTextUnlockRequest != null -> pendingTextUnlockRequest = null
@@ -371,7 +450,7 @@ fun SecretWritingScreen(
             )
 
             // Processing Banner (Backup / Export / Import)
-            val activeProcessing = processingBanner ?: if (isImportingFiles) "Importing text into Secret Writing..." else null
+            val activeProcessing = processingBanner ?: if (isImportingFiles) "Importing documents into Secret Writing..." else null
             if (!activeProcessing.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
@@ -527,7 +606,18 @@ fun SecretWritingScreen(
                                                 action = SecretTextUnlockAction.OPEN
                                             )
                                         } else {
-                                            onOpenTextDocument(doc)
+                                            openSecretDocumentSmart(doc)
+                                        }
+                                    },
+                                    onOpenExternal = {
+                                        openMenuKey = null
+                                        if (isLockedDoc) {
+                                            pendingTextUnlockRequest = SecretTextUnlockRequest(
+                                                item = doc,
+                                                action = SecretTextUnlockAction.OPEN_EXTERNAL
+                                            )
+                                        } else {
+                                            openSecretFileWithOs(doc)
                                         }
                                     },
                                     onToggleMenu = {
@@ -683,6 +773,15 @@ fun SecretWritingScreen(
                 )
             }
         }
+
+        viewingSecretFileItem?.let { activeFile ->
+            SecretFileViewerOverlay(
+                item = activeFile,
+                repository = repository,
+                onOpenExternal = { openSecretFileWithOs(activeFile) },
+                onDismiss = { viewingSecretFileItem = null }
+            )
+        }
     }
 
     pendingUnlockRequest?.let { req ->
@@ -714,7 +813,8 @@ fun SecretWritingScreen(
             onUnlocked = {
                 pendingTextUnlockRequest = null
                 when (req.action) {
-                    SecretTextUnlockAction.OPEN -> onOpenTextDocument(req.item)
+                    SecretTextUnlockAction.OPEN -> openSecretDocumentSmart(req.item)
+                    SecretTextUnlockAction.OPEN_EXTERNAL -> openSecretFileWithOs(req.item)
                     SecretTextUnlockAction.EDIT -> onEditTextDocument(req.item)
                     SecretTextUnlockAction.COPY -> {
                         if (req.item.textContent.isNotEmpty()) {
@@ -804,7 +904,11 @@ fun SecretWritingScreen(
                         pendingDeleteTextDoc = null
                         scope.launch {
                             val remaining = withContext(Dispatchers.IO) {
-                                repository.deleteSecretMediaItem(VaultMode.DECOY, toDelete.id, pruneFiles = false)
+                                repository.deleteSecretMediaItem(
+                                    VaultMode.DECOY,
+                                    toDelete.id,
+                                    pruneFiles = toDelete.mediaType != SecretMediaType.TEXT
+                                )
                             }
                             onSecretMediaItemsUpdated(remaining)
                             localToastMessage = "Deleted \"${toDelete.title.ifBlank { "Document" }}\"."
@@ -1467,6 +1571,7 @@ private fun SecretEncryptedTextRow(
     item: SecretVaultMediaItem,
     isMenuOpen: Boolean,
     onRowClick: () -> Unit,
+    onOpenExternal: () -> Unit,
     onToggleMenu: () -> Unit,
     onDismissMenu: () -> Unit,
     onCopy: () -> Unit,
@@ -1477,11 +1582,16 @@ private fun SecretEncryptedTextRow(
 ) {
     val colors = LikkhoTheme.colors
     val isLockedDoc = !item.lockPin.isNullOrEmpty()
-    val extBadge = remember(item.fileName) {
+    val isInlineText = item.mediaType == SecretMediaType.TEXT
+    val viewerKind = remember(item.id, item.mediaType, item.mimeType, item.fileName) {
+        secretViewerKind(item)
+    }
+    val extBadge = remember(item.fileName, item.mediaType) {
         val ext = item.fileName.substringAfterLast('.', "").trim().uppercase(Locale.ENGLISH)
         when {
             ext.isNotEmpty() && ext != item.fileName.uppercase(Locale.ENGLISH) && ext.length <= 5 -> ext
-            else -> "TXT"
+            isInlineText -> "TXT"
+            else -> "FILE"
         }
     }
     val epoch = item.updatedAt.takeIf { it > 0L } ?: item.createdAt
@@ -1557,7 +1667,7 @@ private fun SecretEncryptedTextRow(
                     color = colors.crimson.copy(alpha = 0.85f),
                     modifier = Modifier.padding(top = 2.dp)
                 )
-            } else if (item.textContent.isNotBlank()) {
+            } else if (isInlineText && item.textContent.isNotBlank()) {
                 Text(
                     text = item.textContent.trim(),
                     fontFamily = LikkhoFontFamilies.Mono,
@@ -1565,6 +1675,21 @@ private fun SecretEncryptedTextRow(
                     lineHeight = 16.sp,
                     color = colors.muted,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            } else if (!isInlineText) {
+                val hintText = when (viewerKind) {
+                    SecretBuiltInViewerKind.PDF -> "PDF document · Built-in viewer"
+                    SecretBuiltInViewerKind.IMAGE -> "Image file · Built-in viewer"
+                    SecretBuiltInViewerKind.NONE -> "${item.fileName.ifBlank { "Imported file" }} · Open with device app"
+                }
+                Text(
+                    text = hintText,
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontSize = 11.sp,
+                    color = colors.muted,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 3.dp)
                 )
@@ -1588,8 +1713,13 @@ private fun SecretEncryptedTextRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!isLockedDoc) {
+                    val metaSuffix = if (isInlineText) {
+                        "· ${item.textContent.length} ch · ${formatSecretDocSize(item.fileSizeBytes)}"
+                    } else {
+                        "· ${formatSecretDocSize(item.fileSizeBytes)}"
+                    }
                     Text(
-                        text = "· ${item.textContent.length} ch · ${formatSecretDocSize(item.fileSizeBytes)}",
+                        text = metaSuffix,
                         fontFamily = LikkhoFontFamilies.Mono,
                         fontSize = 10.sp,
                         color = colors.accent,
@@ -1624,8 +1754,33 @@ private fun SecretEncryptedTextRow(
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
                 border = BorderStroke(LikkhoHairlineBorder, colors.border),
-                modifier = Modifier.widthIn(min = 176.dp)
+                modifier = Modifier.widthIn(min = 184.dp)
             ) {
+                if (!isInlineText) {
+                    DropdownMenuItem(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.height(40.dp),
+                        text = {
+                            Text(
+                                text = "Open With App",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.text
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.OpenInNew,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = onOpenExternal
+                    )
+                    HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                }
                 DropdownMenuItem(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                     modifier = Modifier.height(40.dp),
@@ -1648,52 +1803,54 @@ private fun SecretEncryptedTextRow(
                     },
                     onClick = onManagePin
                 )
-                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-                DropdownMenuItem(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    modifier = Modifier.height(40.dp),
-                    text = {
-                        Text(
-                            text = "Copy Text / Code",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.text
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    onClick = onCopy
-                )
-                HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
-                DropdownMenuItem(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    modifier = Modifier.height(40.dp),
-                    text = {
-                        Text(
-                            text = "Edit",
-                            fontFamily = LikkhoFontFamilies.Sans,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.text
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    onClick = onEdit
-                )
+                if (isInlineText) {
+                    HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                    DropdownMenuItem(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.height(40.dp),
+                        text = {
+                            Text(
+                                text = "Copy Text / Code",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.text
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = onCopy
+                    )
+                    HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
+                    DropdownMenuItem(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.height(40.dp),
+                        text = {
+                            Text(
+                                text = "Edit",
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.text
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = onEdit
+                    )
+                }
                 HorizontalDivider(thickness = LikkhoHairlineBorder, color = colors.hairline)
                 DropdownMenuItem(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
@@ -2087,6 +2244,213 @@ private fun formatSecretShortDate(epochMs: Long): String {
 private fun formatSecretShortTime(epochMs: Long): String {
     if (epochMs <= 0L) return ""
     return SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date(epochMs))
+}
+
+private enum class SecretBuiltInViewerKind {
+    PDF,
+    IMAGE,
+    NONE
+}
+
+private fun secretViewerKind(item: SecretVaultMediaItem): SecretBuiltInViewerKind {
+    if (item.mediaType == SecretMediaType.TEXT || item.fileId.isNullOrBlank()) {
+        return SecretBuiltInViewerKind.NONE
+    }
+    val mime = item.mimeType.lowercase(Locale.US)
+    val ext = item.fileName.substringAfterLast('.', item.fileId.substringAfterLast('.', "")).lowercase(Locale.US)
+    return when {
+        mime == "application/pdf" || ext == "pdf" -> SecretBuiltInViewerKind.PDF
+        mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp") -> SecretBuiltInViewerKind.IMAGE
+        else -> SecretBuiltInViewerKind.NONE
+    }
+}
+
+@Composable
+private fun SecretFileViewerOverlay(
+    item: SecretVaultMediaItem,
+    repository: NativeVaultRepository,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val kind = remember(item.id, item.mediaType, item.mimeType, item.fileName) {
+        secretViewerKind(item)
+    }
+    var resolvedFile by remember(item.id, item.fileId) { mutableStateOf<File?>(null) }
+    var lookupDone by remember(item.id, item.fileId) { mutableStateOf(false) }
+
+    LaunchedEffect(item.id, item.fileId) {
+        lookupDone = false
+        resolvedFile = withContext(Dispatchers.IO) {
+            item.fileId?.let { repository.resolveSecretMediaFile(VaultMode.DECOY, it) }
+        }
+        lookupDone = true
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(130f)
+            .background(Color(0xFF0B0E11))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .background(Color(0xFF14181E))
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title.ifBlank { item.fileName.ifBlank { "Document" } },
+                        fontFamily = LikkhoFontFamilies.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = formatSecretDocSize(item.fileSizeBytes),
+                        fontFamily = LikkhoFontFamilies.Mono,
+                        fontSize = 9.sp,
+                        color = Color(0xFF9AA0A6),
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .height(34.dp)
+                    .background(Color(0xFF1E242C))
+                    .border(LikkhoHairlineBorder, Color(0xFF3A4047), RectangleShape)
+                    .clickable { onOpenExternal() }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.OpenInNew,
+                    contentDescription = "Open with device app",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Open With",
+                    fontFamily = LikkhoFontFamilies.Sans,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = Color.White
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = Color(0xFF272D34))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            when {
+                !lookupDone -> {
+                    CircularProgressIndicator(
+                        color = colors.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .align(Alignment.Center)
+                    )
+                }
+
+                resolvedFile == null -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = colors.crimson,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "Document file not found in Second Space.",
+                            fontFamily = LikkhoFontFamilies.Sans,
+                            fontSize = 13.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                kind == SecretBuiltInViewerKind.IMAGE -> {
+                    ZoomableImageCanvas(file = resolvedFile!!)
+                }
+
+                kind == SecretBuiltInViewerKind.PDF -> {
+                    NativePdfRendererViewer(
+                        file = resolvedFile!!,
+                        onOpenExternal = onOpenExternal
+                    )
+                }
+
+                else -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = item.fileName.ifBlank { "Imported Document" },
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "${item.mimeType.ifBlank { "File" }} · ${formatSecretDocSize(item.fileSizeBytes)}",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontSize = 11.sp,
+                            color = Color(0xFF9AA0A6)
+                        )
+                        LikkhoDialogPrimaryButton(
+                            text = "Open With App",
+                            leadingIcon = Icons.Outlined.OpenInNew,
+                            onClick = onOpenExternal
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun formatSecretDocSize(bytes: Long): String {

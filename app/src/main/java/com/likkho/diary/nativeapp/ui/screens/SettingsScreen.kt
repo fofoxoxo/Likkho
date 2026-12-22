@@ -184,7 +184,7 @@ private data class GithubUpdateCheckResult(
     val error: String? = null
 )
 
-private const val APP_CURRENT_VERSION = "4.0.6"
+private const val APP_CURRENT_VERSION = "4.0.7"
 private const val DEVICE_ADMIN_RECEIVER_CLASS = "com.likkho.diary.LikkhoDeviceAdminReceiver"
 private const val MAX_PASSWORD_ARCHIVE_BYTES = 10L * 1024L * 1024L
 private const val DEFAULT_GITHUB_REPO = "fofoxoxo/Likkho"

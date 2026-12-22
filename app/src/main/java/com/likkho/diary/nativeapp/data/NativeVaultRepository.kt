@@ -1016,13 +1016,15 @@ class NativeVaultRepository(context: Context) {
     }
 
     /**
-     * Non-destructively copies photos, videos, audio, or text files from user's SAF/gallery URI
-     * into the isolated `.nomedia` Second Space sandbox. Original phone files are NEVER deleted.
+     * Non-destructively copies photos, videos, audio, text/code, or any other document/file from
+     * the user's SAF/gallery URI into the isolated `.nomedia` Second Space sandbox.
+     * Original phone files are NEVER deleted.
      */
     fun importSecretMediaFromUri(
         mode: VaultMode = VaultMode.DECOY,
         uri: Uri,
-        mediaTypeHint: SecretMediaType? = null
+        mediaTypeHint: SecretMediaType? = null,
+        preferTextIfReadable: Boolean = false
     ): SecretVaultMediaItem? {
         return try {
             val resolver = appContext.contentResolver
@@ -1032,22 +1034,137 @@ class NativeVaultRepository(context: Context) {
                     displayName = c.getString(0) ?: ""
                 }
             }
+            val rawDisplayExt = displayName.substringAfterLast('.', "").lowercase()
+                .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }
             val mime = resolver.getType(uri)?.lowercase()?.trim()
+                ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: rawDisplayExt?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+                    ?.lowercase()?.trim()
                 ?: MimeTypeMap.getFileExtensionFromUrl(displayName)
                     ?.lowercase()
                     ?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+                    ?.lowercase()?.trim()
                 ?: "application/octet-stream"
 
-            val resolvedType = mediaTypeHint ?: when {
+            val knownBinaryExts = setOf(
+                "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "ico", "tif", "tiff", "avif",
+                "mp4", "mkv", "mov", "avi", "webm", "3gp", "flv", "wmv", "m4v",
+                "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "wma", "amr",
+                "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "cab", "iso",
+                "apk", "aab", "exe", "dll", "so", "dex", "class", "jar", "bin", "dmg", "msi",
+                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "mobi",
+                "db", "sqlite", "sqlite3", "likkho", "likkhopw", "psd", "ai", "sketch", "fig", "ttf", "otf", "woff", "woff2"
+            )
+
+            val looksBinaryByMeta = mime.startsWith("image/") ||
+                mime.startsWith("video/") ||
+                mime.startsWith("audio/") ||
+                mime == "application/pdf" ||
+                mime.startsWith("application/vnd.") ||
+                mime == "application/msword" ||
+                mime == "application/zip" ||
+                mime == "application/x-zip-compressed" ||
+                mime == "application/x-rar-compressed" ||
+                mime == "application/x-7z-compressed" ||
+                mime == "application/gzip" ||
+                mime == "application/epub+zip" ||
+                (rawDisplayExt != null && rawDisplayExt in knownBinaryExts)
+
+            val now = System.currentTimeMillis()
+
+            // When preferTextIfReadable is true (or explicitly hinted TEXT), try inline UTF-8/UTF-16 text import first.
+            val tryInlineText = mediaTypeHint == SecretMediaType.TEXT ||
+                (preferTextIfReadable && !looksBinaryByMeta)
+
+            if (tryInlineText) {
+                val canBeInlineText = !looksBinaryByMeta
+                if (canBeInlineText) {
+                    val inlineCap = 2 * 1024 * 1024 // 2 MB cap for inline editable text/code
+                    var exceededCap = false
+                    val textBytes = resolver.openInputStream(uri)?.use { inp ->
+                        val baos = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16_384)
+                        var total = 0
+                        while (true) {
+                            val read = inp.read(buf)
+                            if (read == -1) break
+                            if (total + read > inlineCap) {
+                                exceededCap = true
+                                break
+                            }
+                            baos.write(buf, 0, read)
+                            total += read
+                        }
+                        if (exceededCap) null else baos.toByteArray()
+                    }
+
+                    if (textBytes != null && textBytes.isNotEmpty()) {
+                        val hasUtf16BeBom = textBytes.size >= 2 &&
+                            textBytes[0] == 0xFE.toByte() && textBytes[1] == 0xFF.toByte()
+                        val hasUtf16LeBom = textBytes.size >= 2 &&
+                            textBytes[0] == 0xFF.toByte() && textBytes[1] == 0xFE.toByte()
+
+                        var hasNullByte = false
+                        if (!hasUtf16BeBom && !hasUtf16LeBom) {
+                            val probeLen = minOf(textBytes.size, 8192)
+                            for (i in 0 until probeLen) {
+                                if (textBytes[i] == 0.toByte()) {
+                                    hasNullByte = true
+                                    break
+                                }
+                            }
+                        }
+
+                        if (!hasNullByte) {
+                            val cleanTitle = run {
+                                val trimmed = displayName.trim()
+                                if (trimmed.isEmpty()) {
+                                    "Text File ${now % 10_000}"
+                                } else if (trimmed.startsWith(".") && trimmed.indexOf('.', 1) < 0) {
+                                    trimmed
+                                } else {
+                                    trimmed.substringBeforeLast('.', trimmed).ifBlank { trimmed }
+                                }
+                            }
+                            val textBody = when {
+                                hasUtf16BeBom -> String(textBytes, 2, textBytes.size - 2, Charsets.UTF_16BE)
+                                hasUtf16LeBom -> String(textBytes, 2, textBytes.size - 2, Charsets.UTF_16LE)
+                                textBytes.size >= 3 &&
+                                    textBytes[0] == 0xEF.toByte() &&
+                                    textBytes[1] == 0xBB.toByte() &&
+                                    textBytes[2] == 0xBF.toByte() ->
+                                    String(textBytes, 3, textBytes.size - 3, StandardCharsets.UTF_8)
+                                else -> String(textBytes, StandardCharsets.UTF_8)
+                            }
+                            return SecretVaultMediaItem(
+                                id = "${SECRET_MEDIA_ID_PREFIX}${now}_${java.util.UUID.randomUUID().toString().take(8)}",
+                                title = cleanTitle,
+                                mediaType = SecretMediaType.TEXT,
+                                fileName = displayName.ifBlank { "$cleanTitle.txt" },
+                                mimeType = mime.ifBlank { "text/plain" },
+                                fileSizeBytes = textBytes.size.toLong(),
+                                textContent = textBody,
+                                isEncryptedText = true,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                        }
+                    }
+                }
+                // Strict TEXT hint without fallback returns null for non-text files
+                if (mediaTypeHint == SecretMediaType.TEXT && !preferTextIfReadable) {
+                    return null
+                }
+            }
+
+            val resolvedType = when {
+                mediaTypeHint != null && mediaTypeHint != SecretMediaType.TEXT -> mediaTypeHint
                 mime.startsWith("image/") -> SecretMediaType.PHOTO
                 mime.startsWith("video/") -> SecretMediaType.VIDEO
                 mime.startsWith("audio/") -> SecretMediaType.AUDIO
-                mime.startsWith("text/") || displayName.endsWith(".txt", ignoreCase = true) ||
-                    displayName.endsWith(".md", ignoreCase = true) -> SecretMediaType.TEXT
-                else -> SecretMediaType.PHOTO
+                else -> SecretMediaType.DOCUMENT
             }
 
-            val now = System.currentTimeMillis()
             val cleanTitle = run {
                 val trimmed = displayName.trim()
                 if (trimmed.isEmpty()) {
@@ -1059,88 +1176,15 @@ class NativeVaultRepository(context: Context) {
                 }
             }
 
-            if (resolvedType == SecretMediaType.TEXT) {
-                val rawExt = displayName.substringAfterLast('.', "").lowercase()
-                val knownBinaryExts = setOf(
-                    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "ico",
-                    "mp4", "mkv", "mov", "avi", "webm", "3gp", "flv", "wmv",
-                    "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "wma",
-                    "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
-                    "apk", "aab", "exe", "dll", "so", "dex", "class", "jar", "bin",
-                    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-                    "db", "sqlite", "sqlite3", "likkho"
-                )
-                if (mime.startsWith("image/") ||
-                    mime.startsWith("video/") ||
-                    mime.startsWith("audio/") ||
-                    rawExt in knownBinaryExts
-                ) {
-                    return null
-                }
-
-                val textBytes = resolver.openInputStream(uri)?.use { inp ->
-                    val cap = 2 * 1024 * 1024 // 2 MB cap for inline encrypted text/code documents
-                    val baos = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(16_384)
-                    var total = 0
-                    while (true) {
-                        val read = inp.read(buf)
-                        if (read == -1) break
-                        val allowed = minOf(read, cap - total)
-                        if (allowed > 0) {
-                            baos.write(buf, 0, allowed)
-                            total += allowed
-                        }
-                        if (total >= cap) break
-                    }
-                    baos.toByteArray()
-                } ?: return null
-
-                val hasUtf16BeBom = textBytes.size >= 2 &&
-                    textBytes[0] == 0xFE.toByte() && textBytes[1] == 0xFF.toByte()
-                val hasUtf16LeBom = textBytes.size >= 2 &&
-                    textBytes[0] == 0xFF.toByte() && textBytes[1] == 0xFE.toByte()
-
-                if (!hasUtf16BeBom && !hasUtf16LeBom) {
-                    val probeLen = minOf(textBytes.size, 8192)
-                    for (i in 0 until probeLen) {
-                        if (textBytes[i] == 0.toByte()) {
-                            return null
-                        }
-                    }
-                }
-
-                val textBody = when {
-                    hasUtf16BeBom -> String(textBytes, 2, textBytes.size - 2, Charsets.UTF_16BE)
-                    hasUtf16LeBom -> String(textBytes, 2, textBytes.size - 2, Charsets.UTF_16LE)
-                    textBytes.size >= 3 &&
-                        textBytes[0] == 0xEF.toByte() &&
-                        textBytes[1] == 0xBB.toByte() &&
-                        textBytes[2] == 0xBF.toByte() ->
-                        String(textBytes, 3, textBytes.size - 3, StandardCharsets.UTF_8)
-                    else -> String(textBytes, StandardCharsets.UTF_8)
-                }
-
-                return SecretVaultMediaItem(
-                    id = "${SECRET_MEDIA_ID_PREFIX}${now}_${java.util.UUID.randomUUID().toString().take(8)}",
-                    title = cleanTitle,
-                    mediaType = SecretMediaType.TEXT,
-                    fileName = displayName.ifBlank { "$cleanTitle.txt" },
-                    mimeType = mime.ifBlank { "text/plain" },
-                    fileSizeBytes = textBytes.size.toLong(),
-                    textContent = textBody,
-                    isEncryptedText = true,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            }
-
-            val rawExt = displayName.substringAfterLast('.', "").lowercase()
-                .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) }
+            val rawExt = rawDisplayExt
+                ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                    ?.lowercase()
+                    ?.takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }
                 ?: when (resolvedType) {
                     SecretMediaType.PHOTO -> if (mime == "image/png") "png" else if (mime == "image/webp") "webp" else "jpg"
                     SecretMediaType.VIDEO -> if (mime == "video/webm") "webm" else "mp4"
                     SecretMediaType.AUDIO -> if (mime == "audio/mpeg") "mp3" else "m4a"
+                    SecretMediaType.DOCUMENT -> if (mime == "application/pdf") "pdf" else "bin"
                     SecretMediaType.TEXT -> "txt"
                 }
 
@@ -1181,6 +1225,7 @@ class NativeVaultRepository(context: Context) {
                 SecretMediaType.AUDIO -> {
                     durationMs = extractAudioDurationMs(destFile)
                 }
+                SecretMediaType.DOCUMENT,
                 SecretMediaType.TEXT -> Unit
             }
 
@@ -1190,7 +1235,7 @@ class NativeVaultRepository(context: Context) {
                 mediaType = resolvedType,
                 fileId = fileId,
                 thumbnailFileId = thumbFileId,
-                fileName = displayName.ifBlank { fileId },
+                fileName = displayName.ifBlank { "$cleanTitle.$rawExt" },
                 mimeType = mime,
                 fileSizeBytes = totalBytes,
                 durationMs = durationMs,

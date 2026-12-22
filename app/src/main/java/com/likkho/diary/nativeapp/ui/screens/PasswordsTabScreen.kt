@@ -42,6 +42,8 @@ import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +107,9 @@ private enum class PasswordSortMode(val wireValue: String, val label: String) {
             entries.firstOrNull { it.wireValue == raw } ?: ALPHABETICAL
     }
 }
+
+private const val PASSWORD_GEN_MIN_LENGTH = 12
+private const val PASSWORD_GEN_MAX_LENGTH = 200
 
 /**
  * Everyday Tab 5: Dedicated Offline Password Manager.
@@ -708,7 +713,7 @@ private fun PasswordCardItem(
                     fontFamily = LikkhoFontFamilies.Mono,
                     fontSize = 13.sp,
                     color = colors.text,
-                    maxLines = 1,
+                    maxLines = if (isRevealed) 4 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -927,7 +932,8 @@ private fun PasswordEditorDialog(
                     BasicTextField(
                         value = password,
                         onValueChange = { password = it },
-                        singleLine = true,
+                        singleLine = !showPassword,
+                        maxLines = if (showPassword) 4 else 1,
                         visualTransformation = if (showPassword) {
                             VisualTransformation.None
                         } else {
@@ -1017,32 +1023,105 @@ private fun PasswordEditorDialog(
                             fontWeight = FontWeight.Bold,
                             color = colors.text
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf(12, 16, 20, 24).forEach { len ->
-                                val active = genLength == len
-                                Box(
-                                    modifier = Modifier
-                                        .background(if (active) colors.accent else colors.bg)
-                                        .border(
-                                            LikkhoHairlineBorder,
-                                            if (active) colors.accentHover else colors.border,
-                                            RectangleShape
-                                        )
-                                        .clickable {
-                                            genLength = len
-                                            password = generateStrongPassword(len, genUpper, genLower, genDigits, genSymbols)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .background(colors.bg)
+                                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                                    .clickable {
+                                        val next = (genLength - 1).coerceIn(PASSWORD_GEN_MIN_LENGTH, PASSWORD_GEN_MAX_LENGTH)
+                                        if (next != genLength) {
+                                            genLength = next
+                                            password = generateStrongPassword(next, genUpper, genLower, genDigits, genSymbols)
                                             showPassword = true
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "$len",
-                                        fontFamily = LikkhoFontFamilies.Mono,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (active) Color.White else colors.text
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "−",
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (genLength > PASSWORD_GEN_MIN_LENGTH) colors.text else colors.muted
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(colors.bg)
+                                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                                    .clickable {
+                                        val next = (genLength + 1).coerceIn(PASSWORD_GEN_MIN_LENGTH, PASSWORD_GEN_MAX_LENGTH)
+                                        if (next != genLength) {
+                                            genLength = next
+                                            password = generateStrongPassword(next, genUpper, genLower, genDigits, genSymbols)
+                                            showPassword = true
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "+",
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (genLength < PASSWORD_GEN_MAX_LENGTH) colors.text else colors.muted
+                                )
+                            }
+                        }
+                    }
+
+                    Slider(
+                        value = genLength.toFloat(),
+                        onValueChange = { raw ->
+                            val next = raw.toInt().coerceIn(PASSWORD_GEN_MIN_LENGTH, PASSWORD_GEN_MAX_LENGTH)
+                            if (next != genLength) {
+                                genLength = next
+                                password = generateStrongPassword(next, genUpper, genLower, genDigits, genSymbols)
+                                showPassword = true
+                            }
+                        },
+                        valueRange = PASSWORD_GEN_MIN_LENGTH.toFloat()..PASSWORD_GEN_MAX_LENGTH.toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.accent,
+                            activeTrackColor = colors.accent,
+                            inactiveTrackColor = colors.hairline
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(12, 24, 64, 128, 200).forEach { len ->
+                            val active = genLength == len
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(if (active) colors.accent else colors.bg)
+                                    .border(
+                                        LikkhoHairlineBorder,
+                                        if (active) colors.accentHover else colors.border,
+                                        RectangleShape
                                     )
-                                }
+                                    .clickable {
+                                        genLength = len
+                                        password = generateStrongPassword(len, genUpper, genLower, genDigits, genSymbols)
+                                        showPassword = true
+                                    }
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$len",
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) Color.White else colors.text
+                                )
                             }
                         }
                     }
@@ -1256,37 +1335,28 @@ private fun generateStrongPassword(
     includeDigits: Boolean,
     includeSymbols: Boolean
 ): String {
-    val upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
-    val lower = "abcdefghijkmnopqrstuvwxyz"
-    val digits = "23456789"
-    val symbols = "!@#$%^&*_-+="
+    val safeLength = length.coerceIn(PASSWORD_GEN_MIN_LENGTH, PASSWORD_GEN_MAX_LENGTH)
+    // Full printable ASCII alphabet (94 chars: A-Z, a-z, 0-9, all 32 symbols)
+    val upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    val lower = "abcdefghijklmnopqrstuvwxyz"
+    val digits = "0123456789"
+    val symbols = "!\"#\$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 
-    val pools = mutableListOf<String>()
-    if (includeUpper) pools.add(upper)
-    if (includeLower) pools.add(lower)
-    if (includeDigits) pools.add(digits)
-    if (includeSymbols) pools.add(symbols)
-    if (pools.isEmpty()) pools.add(lower)
+    val poolBuilder = StringBuilder(94)
+    if (includeUpper) poolBuilder.append(upper)
+    if (includeLower) poolBuilder.append(lower)
+    if (includeDigits) poolBuilder.append(digits)
+    if (includeSymbols) poolBuilder.append(symbols)
+    if (poolBuilder.isEmpty()) {
+        poolBuilder.append(upper).append(lower).append(digits).append(symbols)
+    }
 
-    val combined = pools.joinToString("")
+    val combined = poolBuilder.toString()
     val rng = SecureRandom()
-    val chars = ArrayList<Char>(length)
-
-    // Ensure at least one character from each enabled pool
-    for (pool in pools) {
-        if (chars.size < length) {
-            chars.add(pool[rng.nextInt(pool.length)])
-        }
+    val result = CharArray(safeLength)
+    // Pure independent uniform draws using OS CSPRNG (rejection-sampled inside SecureRandom.nextInt)
+    for (i in 0 until safeLength) {
+        result[i] = combined[rng.nextInt(combined.length)]
     }
-    while (chars.size < length) {
-        chars.add(combined[rng.nextInt(combined.length)])
-    }
-    // Fisher-Yates shuffle with SecureRandom
-    for (i in chars.lastIndex downTo 1) {
-        val j = rng.nextInt(i + 1)
-        val tmp = chars[i]
-        chars[i] = chars[j]
-        chars[j] = tmp
-    }
-    return chars.joinToString("")
+    return String(result)
 }
