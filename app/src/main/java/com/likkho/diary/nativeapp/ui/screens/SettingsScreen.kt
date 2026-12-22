@@ -1,8 +1,13 @@
 package com.likkho.diary.nativeapp.ui.screens
 
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
@@ -38,6 +43,7 @@ import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
@@ -54,8 +60,10 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -71,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,9 +96,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -108,7 +119,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.likkho.diary.nativeapp.backup.AutoBackupScheduler
+import com.likkho.diary.nativeapp.crypto.DecryptedPasswordArchive
 import com.likkho.diary.nativeapp.crypto.InvalidEncryptionKeyException
+import com.likkho.diary.nativeapp.crypto.PasswordArchiveCrypto
 import com.likkho.diary.nativeapp.crypto.StreamCryptoEngine
 import com.likkho.diary.nativeapp.data.AutoBackupFrequency
 import com.likkho.diary.nativeapp.data.AutoBackupState
@@ -171,7 +184,9 @@ private data class GithubUpdateCheckResult(
     val error: String? = null
 )
 
-private const val APP_CURRENT_VERSION = "4.0.5"
+private const val APP_CURRENT_VERSION = "4.0.6"
+private const val DEVICE_ADMIN_RECEIVER_CLASS = "com.likkho.diary.LikkhoDeviceAdminReceiver"
+private const val MAX_PASSWORD_ARCHIVE_BYTES = 10L * 1024L * 1024L
 private const val DEFAULT_GITHUB_REPO = "fofoxoxo/Likkho"
 private const val AUTHOR_NAME = "Abhishek Giri"
 private const val AUTHOR_EMAIL = "abhishekgiri.dev@gmail.com"
@@ -244,6 +259,7 @@ fun SettingsScreen(
     var hasDecoyPasscode by remember(vaultMode) { mutableStateOf(repository.hasDecoyPasscode()) }
     var isBiometricEnabled by remember(vaultMode) { mutableStateOf(repository.isBiometricEnabled()) }
     var isStealthCoverEnabled by remember(vaultMode) { mutableStateOf(repository.isStealthCoverToggleEnabled()) }
+    var isDeviceAdminActive by remember(vaultMode) { mutableStateOf(isLikkhoDeviceAdminActive(context)) }
     var todoRetentionDays by remember(vaultMode) { mutableIntStateOf(repository.getTodoRetentionDays()) }
     var isUpdatingRetention by remember { mutableStateOf(false) }
 
@@ -292,6 +308,112 @@ fun SettingsScreen(
     var voiceStorageStats by remember(vaultMode) { mutableStateOf<VoiceAudioStorageStats?>(null) }
     var isLoadingVoiceStorage by remember { mutableStateOf(false) }
 
+    // Encrypted Passwords Export & Import/View state (Main Space only)
+    var showPasswordExportKeyDialog by remember { mutableStateOf(false) }
+    var pendingPasswordExportKey by remember { mutableStateOf<String?>(null) }
+    var showPasswordImportKeyDialog by remember { mutableStateOf(false) }
+    var pendingPasswordImportRaw by remember { mutableStateOf<String?>(null) }
+    var importedPasswordArchive by remember { mutableStateOf<DecryptedPasswordArchive?>(null) }
+    var isProcessingPasswordArchive by remember { mutableStateOf(false) }
+    var showMissingBackupKeyNotice by remember { mutableStateOf(false) }
+
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        onSystemPickerStateChanged(false)
+        val active = isLikkhoDeviceAdminActive(context)
+        isDeviceAdminActive = active
+        statusToast = if (active) {
+            "Uninstall protection enabled."
+        } else {
+            "Uninstall protection was not enabled."
+        }
+    }
+
+    val exportPasswordsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        onSystemPickerStateChanged(false)
+        val keyForExport = pendingPasswordExportKey
+        pendingPasswordExportKey = null
+        if (uri == null || keyForExport.isNullOrBlank()) return@rememberLauncherForActivityResult
+
+        isProcessingPasswordArchive = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val snapshot = repository.loadSavedPasswords(VaultMode.PRIMARY)
+                    val encryptedPayload = PasswordArchiveCrypto.encrypt(snapshot, keyForExport)
+                    val os = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: throw java.io.IOException("Unable to open destination file.")
+                    os.use { out ->
+                        out.write(encryptedPayload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                    snapshot.size
+                }
+            }
+            isProcessingPasswordArchive = false
+            result.fold(
+                onSuccess = { count ->
+                    statusToast = "Exported $count encrypted ${if (count == 1) "password" else "passwords"}."
+                },
+                onFailure = { err ->
+                    statusToast = err.message ?: "Failed to export passwords."
+                }
+            )
+        }
+    }
+
+    val importPasswordsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        onSystemPickerStateChanged(false)
+        if (uri == null) return@rememberLauncherForActivityResult
+
+        isProcessingPasswordArchive = true
+        scope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw java.io.IOException("Unable to read selected file.")
+                    val bytes = stream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_PASSWORD_ARCHIVE_BYTES) {
+                                throw IllegalArgumentException("Selected file is too large.")
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    }
+                    val raw = String(bytes, Charsets.UTF_8)
+                    if (!PasswordArchiveCrypto.hasValidHeader(raw)) {
+                        throw IllegalArgumentException(
+                            "Invalid file. Only Likkho encrypted password files (.${PasswordArchiveCrypto.FILE_EXTENSION}) can be opened."
+                        )
+                    }
+                    raw
+                }
+            }
+            isProcessingPasswordArchive = false
+            readResult.fold(
+                onSuccess = { raw ->
+                    pendingPasswordImportRaw = raw
+                    showPasswordImportKeyDialog = true
+                },
+                onFailure = { err ->
+                    statusToast = err.message ?: "Unable to open selected file."
+                }
+            )
+        }
+    }
+
     suspend fun refreshAutoBackupState() {
         val freshState = withContext(Dispatchers.IO) { repository.getAutoBackupState(vaultMode) }
         val freshSaf = withContext(Dispatchers.IO) { repository.getSafFolderLinkState(vaultMode) }
@@ -337,6 +459,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
+                    isDeviceAdminActive = isLikkhoDeviceAdminActive(context)
                     refreshAutoBackupState()
                     if (vaultMode == VaultMode.PRIMARY) {
                         refreshVoiceStorageStats()
@@ -860,6 +983,51 @@ fun SettingsScreen(
                             }
                         )
                     }
+
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    SettingsSwitchRow(
+                        icon = Icons.Outlined.Shield,
+                        title = "Uninstall Protection",
+                        subtitle = if (isDeviceAdminActive) {
+                            "Active (Device Admin prevents accidental uninstall)"
+                        } else {
+                            "Off (Allow Device Admin to prevent accidental delete)"
+                        },
+                        checked = isDeviceAdminActive,
+                        enabled = true,
+                        onCheckedChange = { enable ->
+                            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                            val adminComp = ComponentName(context, DEVICE_ADMIN_RECEIVER_CLASS)
+                            if (dpm == null) {
+                                statusToast = "Device Admin service unavailable."
+                            } else if (!enable) {
+                                runCatching {
+                                    if (dpm.isAdminActive(adminComp)) {
+                                        dpm.removeActiveAdmin(adminComp)
+                                    }
+                                    isDeviceAdminActive = isLikkhoDeviceAdminActive(context)
+                                    statusToast = "Uninstall protection disabled."
+                                }.onFailure {
+                                    statusToast = "Disable Likkho in Android Device Admin Settings."
+                                }
+                            } else {
+                                val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                                    putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComp)
+                                    putExtra(
+                                        DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                                        "Prevents accidental uninstallation of Likkho. No lock, wipe, or password control permissions are requested."
+                                    )
+                                }
+                                onSystemPickerStateChanged(true)
+                                runCatching {
+                                    deviceAdminLauncher.launch(intent)
+                                }.onFailure {
+                                    onSystemPickerStateChanged(false)
+                                    statusToast = "Unable to open Device Admin screen."
+                                }
+                            }
+                        }
+                    )
                 }
             }
 
@@ -967,6 +1135,52 @@ fun SettingsScreen(
                         onClick = {
                             showVoiceStorageDialog = true
                             scope.launch { refreshVoiceStorageStats() }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    SettingsNavRow(
+                        icon = Icons.Outlined.Download,
+                        title = "Export Passwords",
+                        subtitle = when {
+                            isProcessingPasswordArchive -> "Processing encrypted password file..."
+                            savedPasswords.isEmpty() -> "No saved passwords to export"
+                            else -> "Save ${savedPasswords.size} passwords to encrypted .likkhopw file"
+                        },
+                        onClick = {
+                            if (isProcessingPasswordArchive) {
+                                Unit
+                            } else if (savedPasswords.isEmpty()) {
+                                statusToast = "No saved passwords to export."
+                            } else if (repository.getEncryptionKeyHintHash(VaultMode.PRIMARY).isNullOrBlank()) {
+                                showMissingBackupKeyNotice = true
+                            } else {
+                                showPasswordExportKeyDialog = true
+                            }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    SettingsNavRow(
+                        icon = Icons.Outlined.UploadFile,
+                        title = "Import / View Passwords",
+                        subtitle = if (isProcessingPasswordArchive) {
+                            "Reading encrypted password file..."
+                        } else {
+                            "Open an encrypted .likkhopw file with your backup key"
+                        },
+                        onClick = {
+                            if (isProcessingPasswordArchive) {
+                                Unit
+                            } else if (repository.getEncryptionKeyHintHash(VaultMode.PRIMARY).isNullOrBlank()) {
+                                showMissingBackupKeyNotice = true
+                            } else {
+                                onSystemPickerStateChanged(true)
+                                runCatching {
+                                    importPasswordsLauncher.launch(arrayOf("*/*"))
+                                }.onFailure {
+                                    onSystemPickerStateChanged(false)
+                                    statusToast = "Unable to open file picker."
+                                }
+                            }
                         }
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -1117,6 +1331,114 @@ fun SettingsScreen(
                 statusToast = "Passcode removed."
             },
             onDismiss = { showPasscodeDialog = false }
+        )
+    }
+
+    // ==================== Missing Backup Encryption Key Dialog ====================
+    if (showMissingBackupKeyNotice) {
+        LikkhoHairlineDialog(
+            onDismissRequest = { showMissingBackupKeyNotice = false },
+            title = "Backup Key Required",
+            subtitle = "ENCRYPTED PASSWORDS",
+            leadingIcon = Icons.Outlined.Key,
+            maxWidth = 400.dp,
+            footer = {
+                LikkhoDialogOutlineButton(
+                    text = "Close",
+                    onClick = { showMissingBackupKeyNotice = false }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                LikkhoDialogPrimaryButton(
+                    text = "Open Backup Settings",
+                    onClick = {
+                        showMissingBackupKeyNotice = false
+                        currentSubPage = SettingsSubPage.BACKUP_RESTORE
+                    }
+                )
+            }
+        ) {
+            Text(
+                text = "Set your backup encryption key in Backup & Restore first. Password export and import files only unlock in Likkho with that exact backup key.",
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                color = colors.text
+            )
+        }
+    }
+
+    // ==================== Export Passwords Key Verification Dialog ====================
+    if (showPasswordExportKeyDialog) {
+        BackupKeyPromptDialog(
+            title = "Export Encrypted Passwords",
+            subtitle = "VERIFY BACKUP KEY",
+            description = "Enter your backup encryption key to encrypt ${savedPasswords.size} saved passwords into a .${PasswordArchiveCrypto.FILE_EXTENSION} file.",
+            confirmLabel = "Choose Save Location",
+            repository = repository,
+            vaultMode = VaultMode.PRIMARY,
+            onVerified = { verifiedKey ->
+                showPasswordExportKeyDialog = false
+                pendingPasswordExportKey = verifiedKey
+                val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                onSystemPickerStateChanged(true)
+                runCatching {
+                    exportPasswordsLauncher.launch("likkho-passwords-$stamp.${PasswordArchiveCrypto.FILE_EXTENSION}")
+                }.onFailure {
+                    onSystemPickerStateChanged(false)
+                    pendingPasswordExportKey = null
+                    statusToast = "Unable to open save dialog."
+                }
+            },
+            onDismiss = { showPasswordExportKeyDialog = false }
+        )
+    }
+
+    // ==================== Import / View Passwords Key Verification Dialog ====================
+    val importRawSnapshot = pendingPasswordImportRaw
+    if (showPasswordImportKeyDialog && importRawSnapshot != null) {
+        BackupKeyPromptDialog(
+            title = "Unlock Password File",
+            subtitle = "ENCRYPTED .LIKKHOPW",
+            description = "Enter your backup encryption key to decrypt and view this password archive inside Likkho.",
+            confirmLabel = "Unlock & View",
+            repository = repository,
+            vaultMode = VaultMode.PRIMARY,
+            rawCiphertextToVerify = importRawSnapshot,
+            onDecryptedArchive = { decrypted ->
+                showPasswordImportKeyDialog = false
+                pendingPasswordImportRaw = null
+                importedPasswordArchive = decrypted
+            },
+            onVerified = { },
+            onDismiss = {
+                showPasswordImportKeyDialog = false
+                pendingPasswordImportRaw = null
+            }
+        )
+    }
+
+    // ==================== Imported Passwords Viewer Dialog ====================
+    val openedArchive = importedPasswordArchive
+    if (openedArchive != null) {
+        ImportedPasswordsViewerDialog(
+            archive = openedArchive,
+            existingPasswords = savedPasswords,
+            onMergePasswords = { merged, addedCount ->
+                onPasswordsUpdated(merged)
+                scope.launch(Dispatchers.IO) {
+                    repository.saveSavedPasswords(VaultMode.PRIMARY, merged)
+                }
+                importedPasswordArchive = null
+                statusToast = if (addedCount > 0) {
+                    "Imported $addedCount new ${if (addedCount == 1) "password" else "passwords"}."
+                } else {
+                    "All passwords from this file are already saved."
+                }
+            },
+            onCopied = { label ->
+                statusToast = "$label copied to clipboard."
+            },
+            onDismiss = { importedPasswordArchive = null }
         )
     }
 
@@ -3843,3 +4165,342 @@ private fun fetchLatestGithubRelease(): GithubUpdateCheckResult {
         )
     }
 }
+
+private fun isLikkhoDeviceAdminActive(context: Context): Boolean {
+    return runCatching {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            ?: return@runCatching false
+        dpm.isAdminActive(ComponentName(context, DEVICE_ADMIN_RECEIVER_CLASS))
+    }.getOrDefault(false)
+}
+
+@Composable
+private fun BackupKeyPromptDialog(
+    title: String,
+    subtitle: String,
+    description: String,
+    confirmLabel: String,
+    repository: NativeVaultRepository,
+    vaultMode: VaultMode,
+    rawCiphertextToVerify: String? = null,
+    onDecryptedArchive: ((DecryptedPasswordArchive) -> Unit)? = null,
+    onVerified: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val scope = rememberCoroutineScope()
+    var keyInput by remember { mutableStateOf("") }
+    var revealKey by remember { mutableStateOf(false) }
+    var isWorking by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun submit() {
+        val clean = keyInput.trim()
+        if (clean.isEmpty()) {
+            errorMsg = "Please enter your backup encryption key."
+            return
+        }
+        errorMsg = null
+        isWorking = true
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                if (!repository.verifyEncryptionKeyPassphrase(vaultMode, clean)) {
+                    Result.failure(InvalidEncryptionKeyException("Incorrect backup encryption key for this app."))
+                } else if (rawCiphertextToVerify != null && onDecryptedArchive != null) {
+                    runCatching { PasswordArchiveCrypto.decrypt(rawCiphertextToVerify, clean) }
+                } else {
+                    Result.success(null)
+                }
+            }
+            isWorking = false
+            outcome.fold(
+                onSuccess = { archive ->
+                    if (archive != null && onDecryptedArchive != null) {
+                        onDecryptedArchive(archive)
+                    } else {
+                        onVerified(clean)
+                    }
+                },
+                onFailure = { err ->
+                    errorMsg = err.message ?: "Unable to verify encryption key."
+                }
+            )
+        }
+    }
+
+    LikkhoHairlineDialog(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        title = title,
+        subtitle = subtitle,
+        leadingIcon = Icons.Outlined.Key,
+        dismissEnabled = !isWorking,
+        maxWidth = 410.dp,
+        footer = {
+            LikkhoDialogOutlineButton(
+                text = "Cancel",
+                enabled = !isWorking,
+                onClick = onDismiss
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LikkhoDialogPrimaryButton(
+                text = if (isWorking) "Checking..." else confirmLabel,
+                enabled = !isWorking,
+                onClick = { submit() }
+            )
+        }
+    ) {
+        Text(
+            text = description,
+            fontFamily = LikkhoFontFamilies.Sans,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            color = colors.muted
+        )
+        if (!errorMsg.isNullOrBlank()) {
+            Text(
+                text = errorMsg!!,
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontSize = 12.sp,
+                color = colors.crimson,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.crimson.copy(alpha = 0.08f))
+                    .border(LikkhoHairlineBorder, colors.crimson, RectangleShape)
+                    .padding(8.dp)
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = "BACKUP ENCRYPTION KEY",
+                fontFamily = LikkhoFontFamilies.Mono,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                letterSpacing = 0.6.sp,
+                color = colors.muted
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bg)
+                    .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (keyInput.isEmpty()) {
+                        Text(
+                            text = "Enter backup key...",
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontSize = 13.sp,
+                            color = colors.muted.copy(alpha = 0.65f)
+                        )
+                    }
+                    BasicTextField(
+                        value = keyInput,
+                        onValueChange = {
+                            keyInput = it
+                            errorMsg = null
+                        },
+                        singleLine = true,
+                        visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        textStyle = TextStyle(
+                            fontFamily = LikkhoFontFamilies.Mono,
+                            fontSize = 13.sp,
+                            color = colors.text
+                        ),
+                        cursorBrush = SolidColor(colors.accent),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Icon(
+                    imageVector = if (revealKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = if (revealKey) "Hide key" else "Show key",
+                    tint = colors.muted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable { revealKey = !revealKey }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportedPasswordsViewerDialog(
+    archive: DecryptedPasswordArchive,
+    existingPasswords: List<SavedPasswordItem>,
+    onMergePasswords: (merged: List<SavedPasswordItem>, addedCount: Int) -> Unit,
+    onCopied: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LikkhoTheme.colors
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val revealedMap = remember { mutableStateMapOf<String, Boolean>() }
+
+    val exportedDateLabel = remember(archive.exportedAt) {
+        if (archive.exportedAt > 0L) {
+            SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH).format(Date(archive.exportedAt))
+        } else {
+            "Unknown date"
+        }
+    }
+
+    LikkhoHairlineDialog(
+        onDismissRequest = onDismiss,
+        title = "Encrypted Passwords (${archive.passwords.size})",
+        subtitle = "EXPORTED $exportedDateLabel",
+        leadingIcon = Icons.Outlined.Key,
+        maxWidth = 430.dp,
+        footer = {
+            LikkhoDialogOutlineButton(
+                text = "Close",
+                onClick = onDismiss
+            )
+            if (archive.passwords.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                LikkhoDialogPrimaryButton(
+                    text = "Merge Into App",
+                    onClick = {
+                        val existingIds = existingPasswords.map { it.id }.toMutableSet()
+                        val existingKeys = existingPasswords.map {
+                            "${it.name.trim().lowercase(Locale.ROOT)}|${it.username.trim().lowercase(Locale.ROOT)}|${it.password}"
+                        }.toMutableSet()
+                        val toAdd = ArrayList<SavedPasswordItem>()
+                        archive.passwords.forEach { item ->
+                            val sig = "${item.name.trim().lowercase(Locale.ROOT)}|${item.username.trim().lowercase(Locale.ROOT)}|${item.password}"
+                            if (item.id !in existingIds && sig !in existingKeys) {
+                                toAdd.add(item)
+                                existingIds.add(item.id)
+                                existingKeys.add(sig)
+                            }
+                        }
+                        onMergePasswords(existingPasswords + toAdd, toAdd.size)
+                    }
+                )
+            }
+        }
+    ) {
+        if (archive.passwords.isEmpty()) {
+            Text(
+                text = "This encrypted file contains no saved passwords.",
+                fontFamily = LikkhoFontFamilies.Sans,
+                fontSize = 12.sp,
+                color = colors.muted
+            )
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                archive.passwords.forEachIndexed { idx, item ->
+                    val entryKey = item.id.ifBlank { "idx_$idx" }
+                    val isRevealed = revealedMap[entryKey] == true
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.bg)
+                            .border(LikkhoHairlineBorder, colors.border, RectangleShape)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = item.name.ifBlank { "Untitled Credential" },
+                            fontFamily = LikkhoFontFamilies.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = colors.text
+                        )
+                        if (item.username.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = item.username,
+                                    fontFamily = LikkhoFontFamilies.Mono,
+                                    fontSize = 11.sp,
+                                    color = colors.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = "Copy username",
+                                    tint = colors.accent,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(item.username))
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onCopied("Username")
+                                        }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (isRevealed) item.password else "•".repeat(item.password.length.coerceIn(6, 14)),
+                                fontFamily = LikkhoFontFamilies.Mono,
+                                fontSize = 12.sp,
+                                color = colors.text,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = if (isRevealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (isRevealed) "Hide password" else "Show password",
+                                tint = colors.muted,
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clickable { revealedMap[entryKey] = !isRevealed }
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy password",
+                                tint = colors.accent,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable {
+                                        clipboard.setText(AnnotatedString(item.password))
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onCopied("Password")
+                                    }
+                            )
+                        }
+                        if (item.url.isNotBlank()) {
+                            Text(
+                                text = item.url,
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 11.sp,
+                                color = colors.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (item.notes.isNotBlank()) {
+                            Text(
+                                text = item.notes,
+                                fontFamily = LikkhoFontFamilies.Sans,
+                                fontSize = 11.sp,
+                                color = colors.muted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

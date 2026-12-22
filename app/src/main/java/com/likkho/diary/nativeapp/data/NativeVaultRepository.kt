@@ -1745,6 +1745,13 @@ class NativeVaultRepository(context: Context) {
         safPrefs.edit().putBoolean(KEY_FULLSCREEN_ENABLED, enabled).apply()
     }
 
+    fun getPasswordSortMode(): String =
+        safPrefs.getString(KEY_PASSWORD_SORT_MODE, "alphabetical") ?: "alphabetical"
+
+    fun setPasswordSortMode(mode: String) {
+        safPrefs.edit().putString(KEY_PASSWORD_SORT_MODE, mode).apply()
+    }
+
     fun normalizeToLocalDayMidnight(epochMs: Long): Long {
         val cal = Calendar.getInstance()
         cal.timeInMillis = epochMs
@@ -2125,6 +2132,7 @@ class NativeVaultRepository(context: Context) {
         private const val KEY_DATE_TIME_FONT = "saved_date_time_font"
         private const val KEY_DARK_ICONS_ON_LIGHT = "saved_dark_icons_on_light"
         private const val KEY_FULLSCREEN_ENABLED = "saved_fullscreen_enabled"
+        private const val KEY_PASSWORD_SORT_MODE = "passwords_sort_mode"
         private const val KEY_TODO_RETENTION_DAYS = "everyday_todo_retention_days"
         const val DEFAULT_TODO_RETENTION_DAYS = 7
         private const val KEY_HOMEPAGE_DATE_FORMAT = "homepage_date_format_pattern"

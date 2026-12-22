@@ -14,8 +14,8 @@ android {
         applicationId = "com.likkho.diary"
         minSdk = 24
         targetSdk = 34
-        versionCode = 31
-        versionName = "4.0.5"
+        versionCode = 32
+        versionName = "4.0.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"

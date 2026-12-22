@@ -96,9 +96,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private enum class PasswordSortMode(val label: String) {
-    ALPHABETICAL("A–Z"),
-    RECENT("Recent")
+private enum class PasswordSortMode(val wireValue: String, val label: String) {
+    ALPHABETICAL("alphabetical", "A–Z"),
+    RECENT("recent", "Recent");
+
+    companion object {
+        fun fromWire(raw: String?): PasswordSortMode =
+            entries.firstOrNull { it.wireValue == raw } ?: ALPHABETICAL
+    }
 }
 
 /**
@@ -125,7 +130,9 @@ fun PasswordsTabScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    var sortMode by remember { mutableStateOf(PasswordSortMode.ALPHABETICAL) }
+    var sortMode by remember {
+        mutableStateOf(PasswordSortMode.fromWire(repository.getPasswordSortMode()))
+    }
     var isAddingPassword by remember { mutableStateOf(false) }
     var editingPassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
     var pendingDeletePassword by remember { mutableStateOf<SavedPasswordItem?>(null) }
@@ -256,7 +263,10 @@ fun PasswordsTabScreen(
                                     if (selected) colors.accentHover else colors.border,
                                     RectangleShape
                                 )
-                                .clickable { sortMode = mode }
+                                .clickable {
+                                    sortMode = mode
+                                    repository.setPasswordSortMode(mode.wireValue)
+                                }
                                 .padding(horizontal = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
